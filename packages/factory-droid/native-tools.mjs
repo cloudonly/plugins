@@ -1,26 +1,36 @@
 import { connect, failure } from "./acp.mjs"
+import { promptTimeout, sessionSettings } from "./session.mjs"
 
 // Return the native tool's output as soon as it completes. Model-written
 // prose is not a search result or a generated image.
 export async function invokeBuiltin({ key, signal, name, prompt, matches, setup }) {
   let finish, reject
   const output = new Promise((resolve, fail) => { finish = resolve; reject = fail })
-  const calls = new Set()
+  const calls = new Map()
+  const settings = sessionSettings()
   const rpc = connect({ key, signal, builtin: name, onUpdate(update) {
-    if (update.name !== name) return
-    if (update.sessionUpdate === "tool_call" && (!matches || matches(update.rawInput))) calls.add(update.toolCallId)
-    if (!calls.has(update.toolCallId)) return
-    if (update.status === "completed") finish(update)
+    if (update.sessionUpdate === "config_option_update") return settings.update(update)
+    const id = update.toolCallId
+    if (!id) return
+    if (update.sessionUpdate === "tool_call" && update.name === name) calls.set(id, {})
+    else if (update.sessionUpdate !== "tool_call_update" || !calls.has(id) || (update.name && update.name !== name)) return
+    // Some completions send an empty input placeholder. A non-empty
+    // replacement must still pass the caller's query check.
+    const previous = calls.get(id)
+    const rawInput = update.rawInput && Object.keys(update.rawInput).length ? update.rawInput : previous.rawInput
+    const call = { ...previous, ...update, rawInput }
+    calls.set(id, call)
+    if (matches && !matches(call.rawInput)) return
+    if (call.status === "completed") finish(call)
     if (update.status === "failed") reject(failure(502, "Droid " + name + " failed."))
   } })
   try {
     await rpc.initialize()
     const session = await rpc.newSession()
-    // Prefer the light chat model for selecting a tool when the account offers it.
-    const light = session.models?.availableModels?.find(m => m.modelId === "deepseek-v4.1-flash")
-    if (light) await rpc.request("session/set_model", { sessionId: session.sessionId, modelId: light.modelId })
+    const selection = await settings.open(rpc, session)
+    await selection.preferLightModel()
     const parts = setup ? await setup(rpc.cwd) : []
-    const turn = rpc.request("session/prompt", { sessionId: session.sessionId, prompt: [{ type: "text", text: prompt }, ...parts] }, 300_000)
+    const turn = rpc.request("session/prompt", { sessionId: session.sessionId, prompt: [{ type: "text", text: prompt }, ...parts] }, promptTimeout)
     return await Promise.race([output, turn.then(() => { throw failure(502, "Droid ended without a result from " + name + ".") })])
   } finally { rpc.close() }
 }

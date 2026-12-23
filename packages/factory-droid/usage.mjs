@@ -1,7 +1,7 @@
 // Droid 1.21 writes cumulative counts after each model call, including calls
 // made before an MCP result. ACP usage_update.used measures context size.
 import { readFileSync, realpathSync } from "node:fs"
-import { homedir } from "node:os"
+import { factoryHome } from "./platform.mjs"
 import { join } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
 
@@ -12,7 +12,7 @@ const valid = value => Number.isSafeInteger(value) && value >= 0
 export function sessionMeter(cwd, sessionId, previous = {}) {
   const dir = realpathSync(cwd).replace(/[\\/:]/g, "-")
   const file = /^[\w-]+$/.test(sessionId)
-    ? join(process.env.FACTORY_HOME_OVERRIDE || homedir(), ".factory", "sessions", dir, sessionId + ".settings.json")
+    ? join(factoryHome(), ".factory", "sessions", dir, sessionId + ".settings.json")
     : undefined
   const charged = zero()
   for (const field of fields) if (valid(previous[field])) charged[field] = previous[field]
@@ -29,7 +29,10 @@ export function sessionMeter(cwd, sessionId, previous = {}) {
       const complete = fields.every(f => valid(direct[f]))
       for (let attempt = 0; file; attempt++) {
         try { totals = JSON.parse(readFileSync(file, "utf8")).tokenUsage } catch {}
-        if (complete || attempt === 6 || fields.some(f => valid(totals?.[f]) && totals[f] > charged[f])) break
+        // A late cache write for the previous turn may advance just one field.
+        const advanced = fields.some(f => valid(totals?.[f]) && totals[f] > charged[f])
+        const caughtUp = fields.every(f => !valid(direct[f]) || (valid(totals?.[f]) && totals[f] >= base[f] + direct[f]))
+        if (complete || attempt === 6 || (advanced && caughtUp)) break
         await sleep(25)
       }
       const delta = zero()

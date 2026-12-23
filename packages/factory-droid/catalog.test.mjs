@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -93,6 +93,28 @@ test("cold callers share discovery and independent hosts reuse only their accoun
   }
 })
 
+test.skipIf(process.platform === "win32")("two symlinks to one Droid share the same catalog", async () => {
+  const bin = process.env.FACTORY_DROID_BIN
+  for (const alias of ["gui", "terminal"]) {
+    const path = join(root, alias)
+    symlinkSync(bin, path)
+    process.env.FACTORY_DROID_BIN = path
+    await primeCache()
+  }
+  expect(calls()).toBe(1)
+  expect(readdirSync(cache)).toHaveLength(1)
+})
+
+test("catalog snapshots tolerate a small clock correction only", async () => {
+  await primeCache()
+  ageSnapshot(-15_000)
+  await primeCache()
+  expect(calls()).toBe(1)
+  ageSnapshot(-120_000)
+  await primeCache()
+  expect(calls()).toBe(2)
+})
+
 test("stale results survive a temporary failure, and a successful empty catalog removes old models", async () => {
   configure({ "primary-secret": only("formerly-enabled") })
   await primeCache()
@@ -139,7 +161,8 @@ test("legacy discovery uses availableModels when the advertised extension is abs
   const p = await host()
   const rows = await p.models()
   expect(Object.keys(rows)).toEqual(["default", "legacy"])
-  expect(rows.legacy.capabilities.attachment).toBe(false)
+  expect(rows.legacy.capabilities.attachment).toBe(true)
+  expect(rows.default.capabilities.input.image).toBe(true)
   expect(() => readdirSync(cache)).toThrow()
 })
 
@@ -155,6 +178,44 @@ test("one caller's abort does not cancel another account or another waiter", asy
   expect(Object.keys(a)).toEqual(["default", "a"])
   expect(Object.keys(b)).toEqual(["default", "b"])
   expect(calls()).toBe(2)
+})
+
+test("a full catalog waiter can abort independently while the image probe is held", async () => {
+  const gate = holdImageProbe()
+  const p = await host(), ctl = new AbortController()
+  const ctx = { auth: { type: "api", key: "primary-secret" }, waitForCatalog: true }
+  const interrupted = p.models({}, { ...ctx, signal: ctl.signal })
+  const other = p.models({}, ctx)
+  await waitForFile(gate + ".pid")
+  ctl.abort(new Error("stopped waiting"))
+  await expect(Promise.race([interrupted, Bun.sleep(500)])).rejects.toThrow("stopped waiting")
+  writeFileSync(gate, "")
+  expect((await other)["droid-image"]).toBeDefined()
+  expect(calls()).toBe(1)
+})
+
+test("catalog limits use ACP before verified defaults and are isolated across reads", async () => {
+  const id = "deepseek-v4.1-flash-1017"
+  process.env.FAKE_DROID_IMAGE = "1"
+  configure({ "primary-secret": { models: [{ id }, { id: "other", contextWindow: 300000, maxOutputTokens: 15000 },
+    { id: "unknown", contextWindow: -1, maxOutputTokens: 2000 }, { id: "claude-opus-5-5", contextWindow: 410000, maxOutputTokens: 25000 }] } })
+  const p = await host()
+  await list(p)
+  await p.warming()
+  const catalog = await list(p)
+  expect(catalog.default.capabilities.input.image).toBe(true)
+  expect(catalog[id].limit).toEqual({ context: 1040000, output: 131072 })
+  expect(catalog.unknown.limit).toBeUndefined()
+  expect(catalog["claude-opus-5-5"].limit).toEqual({ context: 410000, output: 25000 })
+  catalog[id].limit.context = 1
+  catalog.other.limit.output = 1
+  catalog["droid-image"].api.id = "changed"
+  for (const next of [await list(p), await list(await host())]) {
+    expect(next[id].limit.context).toBe(1040000)
+    expect(next.other.limit).toEqual({ context: 300000, output: 15000 })
+    expect(next["droid-image"].api.id).toBe("droid-image")
+  }
+  expect(calls()).toBe(1)
 })
 
 test("a cold listing that exceeds the time budget marks its default as provisional", async () => {
@@ -211,12 +272,13 @@ test("a local login with no visible credential marker reads the current list eac
 })
 
 test("config-only models can be listed, selected, and assigned their own reasoning setting", async () => {
-  for (const picker of ["modern", "legacy-set", "ignored"]) {
+  for (const picker of ["modern", "legacy-set", "ignored", "notification"]) {
     configure({ local: { legacy: true, picker, availableModels: [] } })
     const hooks = await plugin.server()
     const rows = await hooks.provider.models()
     expect(Object.keys(rows)).toEqual(["default", "fake"])
     expect(rows.fake.name).toBe("Picker model")
+    expect(rows.fake.capabilities.input.image).toBe(true)
     const opts = await hooks.auth.loader(() => undefined)
     const r = await opts.fetch(opts.baseURL + "/messages", { body: JSON.stringify({
       model: "fake", messages: [{ role: "user", content: "check effort" }], output_config: { effort: "low" },
@@ -229,6 +291,68 @@ test("config-only models can be listed, selected, and assigned their own reasoni
       expect((await r.json()).content.at(-1).text).toContain("fake:")
     }
   }
+})
+
+test("native search follows the mode, config picker and disabled models", async () => {
+  const hooks = await plugin.server()
+  const light = "deepseek-v4.1-flash-1017"
+  for (const modelError of [undefined, { code: -32602, message: "Model unavailable" }]) {
+    configure({ local: { mode: "spec", picker: "modern", nativeModels: [{ value: "deepseek-v4.1-flash-1214", disabled: true }, { value: light }],
+      expectModel: modelError ? "start" : light, modelError } })
+    const pages = await hooks.search.droid.execute({ query: "native search" })
+    expect(pages[0].title).toBe("First result")
+  }
+})
+
+test("a picker notification during -32601 cannot skip the legacy model switch", async () => {
+  configure({ local: { picker: "legacy-notify" } })
+  const hooks = await plugin.server()
+  const opts = await hooks.auth.loader(() => undefined)
+  const r = await opts.fetch(opts.baseURL + "/messages", { body: JSON.stringify({
+    model: "fake", messages: [{ role: "user", content: "switch models" }],
+  }) })
+  expect(r.status).toBe(200)
+  expect((await r.json()).content.at(-1).text).toStartWith("fake:")
+})
+
+test("optional model selection falls back only when the current session can still run", async () => {
+  const hooks = await plugin.server()
+  const search = () => hooks.search.droid.execute({ query: "native search" })
+  const options = { nativeModels: [{ value: "deepseek-v4.1-flash" }], expectModel: "start", picker: "modern" }
+  for (const variant of [{ modelError: { code: -32603, message: "Model unavailable" } },
+    { modelError: { code: -32000, message: "Model restricted", data: { status: 403 } } }, { picker: "ignored" }]) {
+    configure({ local: { ...options, ...variant } })
+    expect((await search())[0].title).toBe("First result")
+  }
+  for (const status of [401, 429, 503]) {
+    configure({ local: { ...options, modelError: { code: -32603, data: { status } } } })
+    await expect(search()).rejects.toMatchObject({ status })
+  }
+})
+
+test("a search completion can omit input but cannot replace the query with a different one", async () => {
+  const hooks = await plugin.server()
+  const search = () => hooks.search.droid.execute({ query: "native search" })
+  for (const finalInput of [null, {}]) {
+    configure({ local: { finalInput } })
+    expect((await search())[0].title).toBe("First result")
+  }
+  configure({ local: { finalInput: { query: "unrelated" } } })
+  await expect(search()).rejects.toMatchObject({ status: 502 })
+})
+
+test("a tolerated unlisted effort is not sent repeatedly on a live session", async () => {
+  const hooks = await plugin.server()
+  const opts = await hooks.auth.loader(() => ({ type: "api", key: "primary-secret" }))
+  const messages = [{ role: "user", content: "first" }]
+  const send = async () => (await opts.fetch(opts.baseURL + "/messages", {
+    headers: { "x-magpie-session": "unchanged-unlisted-effort" },
+    body: JSON.stringify({ model: "fake", messages, reasoning_effort: "medium" }),
+  })).json()
+  const first = await send()
+  messages.push({ role: "assistant", content: first.content }, { role: "user", content: "second" })
+  expect((await send()).stop_reason).toBe("end_turn")
+  expect(readFileSync(fixture + ".effort", "utf8")).toBe("medium\n")
 })
 
 test("an installed GenerateImage tool adds an image-only Magpie model after account discovery", async () => {
@@ -263,7 +387,8 @@ test("the first chat list preserves Magpie's previous image pick until discovery
   const callers = [p.models(previous, ctx), p.models(previous, ctx)]
   const [first, second] = await Promise.all(callers)
   expect(Object.keys(first)).toEqual(["default", "chat"])
-  expect(second).toBe(first)
+  expect(second).toEqual(first)
+  expect(second).not.toBe(first)
   expect(first[Symbol.for("magpie.fellBack")]).toBe(true)
   const displayed = first[Symbol.for("magpie.fellBack")] ? previous.models : first
   expect(displayed["droid-image"]).toBe(previous.models["droid-image"])
@@ -364,7 +489,7 @@ test("a refresh keeps the complete catalog while the image probe is waiting", as
   expect(Object.keys(previous)).toEqual(["default", "old-chat", "droid-image"])
   // The ACP process exits after the catalog request. The image process still needs our release.
   await waitForFile(gate + ".catalog-closed")
-  expect(await list(p)).toBe(previous)
+  expect(await list(p)).toEqual(previous)
   expect(readFileSync(file, "utf8")).toBe(onDisk)
   writeFileSync(gate, "")
   await p.warming()

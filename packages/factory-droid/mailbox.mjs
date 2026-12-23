@@ -1,12 +1,53 @@
 // The MCP subprocess and the ACP client share this session's private directory.
 // Rename publishes a complete request/result, including large tool outputs.
-import { readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
+import fs, { readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 
+const rescanMs = 1000
+const pollMs = 75
+const batchMs = 5
+
 export function publish(dir, name, value) {
-  const file = join(dir, name)
-  writeFileSync(file + ".tmp", JSON.stringify(value), { mode: 0o600 })
-  renameSync(file + ".tmp", file)
+  const temp = join(dir, ".tmp-" + name)
+  writeFileSync(temp, JSON.stringify(value), { mode: 0o600 })
+  renameSync(temp, join(dir, name))
+}
+
+// A directory watch can coalesce renames, or miss events on network mounts.
+// Scan complete files on notification and keep a slow fallback for lost events.
+export function watchMailbox(dir, prefix, accept, onError) {
+  let watcher, queued, fallback, closed = false
+  const published = file => file.startsWith(prefix) && /^[a-f0-9-]{36}$/.test(file.slice(prefix.length))
+  function scan() {
+    if (closed) return
+    try {
+      for (const file of readdirSync(dir)) if (published(file)) accept(file)
+    } catch (error) { onError(error) }
+  }
+  function schedule(_, name) {
+    if (closed || queued || (name && !published(name))) return
+    // Coalesce a burst of parallel requests into the same scan.
+    queued = setTimeout(() => { queued = undefined; scan() }, prefix === "call-" ? batchMs : 0).unref()
+  }
+  function poll() {
+    if (closed) return
+    watcher?.close()
+    watcher = undefined
+    clearInterval(fallback)
+    fallback = setInterval(scan, pollMs).unref()
+  }
+  try {
+    watcher = fs.watch(dir, { persistent: false }, schedule)
+    watcher.on("error", poll)
+    fallback = setInterval(scan, rescanMs).unref()
+  } catch { poll() }
+  schedule()
+  return { close() {
+    closed = true
+    clearInterval(fallback)
+    clearTimeout(queued)
+    watcher?.close()
+  } }
 }
 
 export function receiveToolCalls(dir, onCall, onError) {
@@ -19,14 +60,5 @@ export function receiveToolCalls(dir, onCall, onError) {
       publish(dir, "result-" + id, result)
     }).catch(onError)
   }
-  // Directory scans also see atomic renames coalesced by macOS file watchers.
-  const timer = setInterval(() => {
-    try {
-      for (const file of readdirSync(dir)) {
-        if (/^call-[a-f0-9-]{36}$/.test(file)) accept(file)
-      }
-    } catch (error) { onError(error) }
-  }, 75)
-  timer.unref()
-  return { close() { clearInterval(timer) } }
+  return watchMailbox(dir, "call-", accept, onError)
 }

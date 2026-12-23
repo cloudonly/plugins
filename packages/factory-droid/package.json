@@ -1,11 +1,11 @@
 {
   "name": "@magpie-community/opencode-factory-droid-auth",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "Use a local Factory Droid CLI as a Magpie or OpenCode model provider over ACP",
   "type": "module",
   "main": "./opencode.mjs",
   "exports": { ".": "./opencode2-entry.mjs" },
-  "files": ["opencode.mjs", "opencode2-entry.mjs", "opencode2.mjs", "acp.mjs", "catalog.mjs", "messages.mjs", "turns.mjs", "checkpoint.mjs", "native-tools.mjs", "images.mjs", "image-guard.mjs", "usage.mjs", "quota.mjs", "mailbox.mjs", "mcp-server.mjs", "README.md"],
+  "files": ["opencode.mjs", "opencode2-entry.mjs", "opencode2.mjs", "acp.mjs", "platform.mjs", "session.mjs", "catalog.mjs", "model-data.json", "messages.mjs", "turns.mjs", "history.mjs", "checkpoint.mjs", "native-tools.mjs", "images.mjs", "image-guard.mjs", "usage.mjs", "quota.mjs", "mailbox.mjs", "mcp-server.mjs", "README.md"],
   "keywords": ["magpie", "opencode-plugin", "factory", "droid", "acp"],
   "license": "MIT",
   "repository": { "type": "git", "url": "git+https://github.com/magpie-community/plugins.git", "directory": "packages/factory-droid" },

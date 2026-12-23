@@ -90,6 +90,42 @@ test("a line Droid prints on stdout that is not a JSON object is ignored", async
     expect(response.status).toBe(200)
   } finally { delete process.env.FAKE_DROID_NOTICE }
 })
+test("a synchronous write failure rejects pending work and releases the session", async () => {
+  const { connect, workspaceReleased } = await import("./acp.mjs")
+  const { basename } = await import("node:path")
+  const { existsSync } = await import("node:fs")
+  const rpc = connect({})
+  try {
+    await rpc.initialize()
+    const { sessionId } = await rpc.newSession()
+    const waiting = rpc.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "wait-until-abort" }] })
+    const broken = {}
+    broken.self = broken
+    const failed = await Promise.allSettled([waiting, rpc.request("test", broken)])
+    expect(failed.map(r => r.status)).toEqual(["rejected", "rejected"])
+    expect(rpc.ended).toBe(true)
+    await workspaceReleased(basename(rpc.cwd))
+    expect(existsSync(rpc.cwd)).toBe(false)
+  } finally { rpc.close() }
+})
+
+test("a host exit releases the workspace of its still-open Droid process", async () => {
+  const { spawnSync } = await import("node:child_process")
+  const { existsSync } = await import("node:fs")
+  const url = new URL("./acp.mjs", import.meta.url).href
+  const result = spawnSync(process.execPath, ["-e", [
+    'import { connect } from ' + JSON.stringify(url),
+    'const rpc = connect({})',
+    'await rpc.initialize()',
+    'await rpc.newSession()',
+    'console.log(rpc.cwd)',
+    'process.exit(0)',
+  ].join("\n")], { encoding: "utf8", timeout: 4000 })
+  expect(result.status).toBe(0)
+  expect(result.stdout.trim()).toContain("magpie-factory-droid-")
+  expect(existsSync(result.stdout.trim())).toBe(false)
+})
+
 test("a prompt waits for Droid as long as Droid keeps sending output", async () => {
   const { connect } = await import("./acp.mjs")
   let chunks = 0
@@ -252,6 +288,33 @@ test("ACP, input and process errors reach the caller", async () => {
   const stream = await send({ stream: true, messages: [{ role: "user", content: "fail-now" }] })
   expect(events(await stream.text()).at(-1)).toMatchObject({ type: "error", error: { message: "Prompt failed" } })
 })
+test("Droid rate limits and permission failures keep their status without forwarding secrets", async () => {
+  for (const [content, status, type] of [["stderr-limit", 429, "rate_limit_error"], ["structured-denial", 403, "permission_error"]]) {
+    const r = await send({ messages: [{ role: "user", content }] })
+    expect(r.status).toBe(status)
+    const body = await r.json()
+    expect(body.error.type).toBe(type)
+    expect(body.error.message).not.toContain("test-key")
+  }
+})
+test("a fragmented CLI rate limit survives a trailing startup warning", async () => {
+  const r = await send({ messages: [{ role: "user", content: "split-limit" }] })
+  expect(r.status).toBe(429)
+  expect((await r.json()).error.message).not.toContain("test-key")
+})
+
+test("invalid ACP parameters take precedence over ambiguous error text", async () => {
+  const r = await send({ messages: [{ role: "user", content: "invalid-option" }] })
+  expect(r.status).toBe(400)
+})
+
+test("binary documents nested in tool search results retain the omission marker", async () => {
+  const { contentParts } = await import("./messages.mjs")
+  const document = { type: "document", source: { type: "base64", media_type: "application/pdf", data: "AA==" } }
+  const search = { type: "search_result", content: [document] }
+  expect(contentParts([search], true).at(-1).text).toContain("Binary tool document omitted")
+  expect(() => contentParts([search])).toThrow()
+})
 test("aborting a pending prompt and cancelling a response body both finish", async () => {
   const body = { stream: true, messages: [{ role: "user", content: "wait-until-abort" }] }
   const abort = new AbortController()
@@ -398,6 +461,8 @@ test("the quota card reads the key's regional Factory limits without invoking Dr
     expect(urls).toEqual(["https://api.factory.ai/api/cli/whoami", "https://api.eu.factory.ai/api/billing/limits"])
     expect(card.windows).toMatchObject([{ name: "5 hours", used: 24, resetsAt: "2026-10-12T00:00:00.000Z" },
       { name: "Droid Core · 7 days", used: 73 }, { name: "Extra usage", display: "$12.50" }])
+    await hooks.auth.usage(() => ({ type: "api", key: "test-key" }))
+    expect(urls.slice(2)).toEqual(["https://api.eu.factory.ai/api/billing/limits"])
     globalThis.fetch = () => Response.json({}, { status: 401 })
     expect((await hooks.auth.usage(() => ({ type: "api", key: "invalid" }))).error).toContain("HTTP 401")
   } finally { globalThis.fetch = real }
@@ -474,6 +539,20 @@ test("a stale settings file cannot mask ACP usage or charge it twice when disk c
     expect(await meter.read({ inputTokens: 4, outputTokens: 2, cachedReadTokens: 0, cachedWriteTokens: 0 })).toEqual({
       inputTokens: 4, outputTokens: 2, cacheReadTokens: 0, cacheCreationTokens: 0,
     })
+    // An earlier step's late cache counters do not complete the current step.
+    meter.begin()
+    write(35, 15, 80, 10)
+    const finished = Bun.sleep(25).then(() => write(42, 19, 110, 16))
+    const next = await meter.read({ inputTokens: 7, outputTokens: 4 })
+    await finished
+    expect(next).toEqual({ inputTokens: 7, outputTokens: 4, cacheReadTokens: 40, cacheCreationTokens: 7 })
+    expect(meter.snapshot()).toEqual({ inputTokens: 42, outputTokens: 19, cacheReadTokens: 110, cacheCreationTokens: 16 })
+    meter.begin()
+    write("48", 21, 111, 16)
+    const corrected = Bun.sleep(25).then(() => write(48, 21, 141, 20))
+    const validated = await meter.read({ inputTokens: 6, outputTokens: 2 })
+    await corrected
+    expect(validated).toEqual({ inputTokens: 6, outputTokens: 2, cacheReadTokens: 31, cacheCreationTokens: 4 })
   } finally {
     if (saved === undefined) delete process.env.FACTORY_HOME_OVERRIDE
     else process.env.FACTORY_HOME_OVERRIDE = saved
@@ -556,8 +635,127 @@ test("a replay never splits a batch when user instructions surround or separate 
   }
 })
 
+test("an abandoned tool cannot displace the next task when replay omits several ranges", async () => {
+  const { prepare, replayPrompt } = await import("./messages.mjs")
+  const prior = process.env.FACTORY_DROID_REPLAY_BYTES
+  try {
+    process.env.FACTORY_DROID_REPLAY_BYTES = "330"
+    const use = id => ({ role: "assistant", content: [{ type: "tool_use", id, name: "read", input: {} }] })
+    const body = { model: "fake", messages: [
+      { role: "user", content: "discarded task" }, use("abandoned"),
+      { role: "user", content: "new task" }, use("early"), receipt({ id: "early" }, "x".repeat(500)),
+      use("last"), receipt({ id: "last" }, "latest result"),
+    ] }
+    const replay = replayPrompt(body, prepare(body)).map(p => p.text).join("")
+    expect(replay).toMatch(/omitted.*new task.*omitted.*latest result/s)
+    expect(replay).not.toContain("discarded task")
+    expect(replay).not.toContain("early")
+    expect(Buffer.byteLength(replay)).toBeLessThanOrEqual(330)
+    const plain = { model: "fake", messages: [{ role: "user", content: "x".repeat(500) }, { role: "user", content: "new task" }] }
+    const trimmed = replayPrompt(plain, prepare(plain)).map(p => p.text).join("")
+    expect(trimmed).toMatch(/omitted.*new task/s)
+    expect(Buffer.byteLength(trimmed)).toBeLessThanOrEqual(330)
+  } finally {
+    if (prior === undefined) delete process.env.FACTORY_DROID_REPLAY_BYTES
+    else process.env.FACTORY_DROID_REPLAY_BYTES = prior
+  }
+})
+
+test("one long tool loop keeps its goal, instructions and latest complete batches", async () => {
+  const { prepare, replayPrompt } = await import("./messages.mjs")
+  const prior = process.env.FACTORY_DROID_REPLAY_BYTES
+  try {
+    process.env.FACTORY_DROID_REPLAY_BYTES = "680"
+    const messages = [{ role: "user", content: "original task" }]
+    for (let i = 0; i < 12; i++) {
+      const calls = ["a", "b"].map(name => ({ type: "tool_use", id: name + i, name, input: {} }))
+      messages.push({ role: "assistant", content: calls }, receipt(calls[0], "first " + i), receipt(calls[1], "second " + i))
+      if (i === 5) messages.push({ role: "developer", content: "still required" })
+    }
+    const body = { model: "fake", messages }
+    const replay = replayPrompt(body, prepare(body)).map(p => p.text).join("")
+    expect(Buffer.byteLength(replay)).toBeLessThanOrEqual(680)
+    expect(replay).toMatch(/original task.*omitted.*still required.*first 10.*second 10.*first 11.*second 11/s)
+    expect(replay).not.toContain("first 0")
+    expect(replay.match(/"tool_result"/g)).toHaveLength(4)
+  } finally {
+    if (prior === undefined) delete process.env.FACTORY_DROID_REPLAY_BYTES
+    else process.env.FACTORY_DROID_REPLAY_BYTES = prior
+  }
+})
+
+test("a pre-delivery failure leaves the tool result available for a corrected retry", async () => {
+  const call = { type: "tool_use", id: "before-delivery", name: report.name, input: {} }
+  const messages = [{ role: "user", content: "previous call" }, { role: "assistant", content: [call] }, receipt(call, "done")]
+  const body = { messages, tools: [report] }
+  const before = process.env.FACTORY_DROID_BIN
+  try {
+    process.env.FACTORY_DROID_BIN = "/does/not/exist/droid"
+    expect((await send(body, undefined, { "idempotency-key": "unavailable" })).status).toBe(503)
+  } finally { process.env.FACTORY_DROID_BIN = before }
+  expect((await send(body, undefined, { "idempotency-key": "corrected" })).status).toBe(200)
+  expect((await send(body, undefined, { "idempotency-key": "conflict" })).status).toBe(409)
+})
+
+test("client tool names survive MCP qualification and empty results include text", async () => {
+  for (const name of ["mcp__" + "x".repeat(59), "legacy.name:lookup"]) {
+    const tools = [{ ...report, name }]
+    const messages = [{ role: "user", content: "check qualified names" }]
+    const first = await (await send({ tools, messages })).json()
+    expect(first.content?.[0]?.name).toBe(name)
+    messages.push({ role: "assistant", content: first.content }, receipt(first.content[0], []))
+    const answer = await (await send({ tools, messages })).json()
+    expect(answer.content[0].text).toContain('{"type":"text","text":""}')
+  }
+  expect((await send({ tools: [report, report] })).status).toBe(400)
+})
+
+test("streaming reply digests match full transcripts across escaped text, split Unicode and tools", async () => {
+  const { captureReply, history } = await import("./history.mjs")
+  const messages = [{ role: "user", content: [{ type: "text", text: "hello", cache_control: { type: "ephemeral" } }] }]
+  const tools = [{ type: "tool_use", id: "t1", name: "show", input: { b: "x", a: 1 } },
+    { type: "tool_use", id: "t2", name: "show", input: {} }]
+  const first = "x".repeat(512_000)
+  const reply = captureReply(messages)
+  reply.append("text", first)
+  expect(reply.retryBlocks()).toHaveLength(1)
+  expect(reply.retryBlocks(tools)).toBeUndefined()
+  reply.append("text", "\uD83D")
+  expect(reply.retryBlocks()).toBeUndefined()
+  reply.append("text", "\uDE00\n\"\\\t")
+  reply.append("thinking", "not part of the digest")
+  reply.append("text", "next\uD800")
+  const content = [{ type: "text", text: first + "\uD83D\uDE00\n\"\\\t" }, { type: "text", text: "next\uD800" }, ...tools]
+  expect(reply.history(tools)).toBe(history([...messages, { role: "assistant", content }]))
+})
+
+test("an oversized SSE response still matches its live continuation", async () => {
+  const headers = { "x-magpie-session": "oversized-stream" }
+  const messages = [{ role: "user", content: "oversized text" }]
+  const response = await send({ stream: true, messages }, undefined, headers)
+  const text = events(await response.text()).map(e => e.delta?.text).join("")
+  expect(text.length).toBeGreaterThan(512_000)
+  messages.push({ role: "assistant", content: text }, { role: "user", content: "continue" })
+  const next = await (await send({ messages }, undefined, headers)).json()
+  expect(next.content.at(-1).text).toBe("fake:\nuser:\ncontinue")
+})
+
+test("oversized thinking skips retry caching without breaking a pending tool", async () => {
+  const headers = { "x-magpie-session": "long-thinking" }
+  const messages = [{ role: "user", content: "oversized thinking" }]
+  const submit = () => send({ tools: [report], messages }, undefined, headers)
+  const first = await (await submit()).json()
+  expect(first.content[0].thinking.length).toBeGreaterThan(512_000)
+  expect((await submit()).status).toBe(409)
+  messages.push({ role: "assistant", content: first.content }, receipt(first.content[1], "continued"))
+  expect((await (await submit()).json()).content[0].text).toContain("MCP returned")
+})
+
 test("quota routing follows the verified Factory pools and prepaid extra usage", async () => {
   const { _internal } = await import("../factory/index.mjs")
+  const { models } = await import("./sync-models.mjs")
+  const { readFileSync } = await import("node:fs")
+  expect(JSON.parse(readFileSync(new URL("./model-data.json", import.meta.url)))).toEqual(models)
   const { accountQuota } = await import("./quota.mjs")
   const real = globalThis.fetch
   try {
@@ -570,6 +768,34 @@ test("quota routing follows the verified Factory pools and prepaid extra usage",
       expect(windows.slice(0, 2).map(w => !!w.aside)).toEqual([extraUsageAllowed, extraUsageAllowed])
     }
   } finally { globalThis.fetch = real }
+})
+
+test("image output failures hide local paths and size must be a string", async () => {
+  const { mkdtempSync, rmSync } = await import("node:fs")
+  const { tmpdir } = await import("node:os")
+  const { join } = await import("node:path")
+  const before = process.env.FACTORY_HOME_OVERRIDE
+  const home = mkdtempSync(join(tmpdir(), "droid-missing-"))
+  try {
+    process.env.FACTORY_HOME_OVERRIDE = home
+    const uri = opts.baseURL + "/images/generations"
+    const image = size => opts.fetch(uri, { body: JSON.stringify({ model: "droid-image", prompt: "missing output", size }) })
+    const missing = await image("auto")
+    expect(missing.status).toBe(502)
+    const message = (await missing.json()).error.message
+    expect(message).not.toContain("private-missing-file.png")
+    expect(message).not.toContain(home)
+    expect((await image({ width: 80 })).status).toBe(400)
+    const form = new FormData()
+    form.set("model", "droid-image")
+    form.set("prompt", "test")
+    form.set("size", new Blob(["bad"]), "size.txt")
+    expect((await opts.fetch(uri, { body: form })).status).toBe(400)
+  } finally {
+    if (before === undefined) delete process.env.FACTORY_HOME_OVERRIDE
+    else process.env.FACTORY_HOME_OVERRIDE = before
+    rmSync(home, { recursive: true, force: true })
+  }
 })
 
 test("Magpie search returns native sources and multipart image edits return generated bytes", async () => {
@@ -587,10 +813,18 @@ test("Magpie search returns native sources and multipart image edits return gene
     form.set("prompt", "edit")
     form.set("image", new Blob([Buffer.from("89504e470d0a1a0a00", "hex")], { type: "image/png" }), "ref.png")
     const uri = opts.baseURL + "/images/edits"
-    const edit = await opts.fetch(new Request(uri, { method: "POST", body: form }))
+    const multipart = new Request(uri, { method: "POST", body: form })
+    multipart.headers.set("content-type", multipart.headers.get("content-type").replace("multipart/form-data", "Multipart/Form-Data"))
+    const edit = await opts.fetch(multipart)
     expect(edit.status).toBe(200)
     expect((await edit.json()).data[0].b64_json).toBe("iVBORw0KGgoA")
     expect((await opts.fetch(uri, { body: JSON.stringify({ model: "droid-image", prompt: "edit" }) })).status).toBe(400)
+    const images = (prompt, n = 1) => opts.fetch(opts.baseURL + "/images/generations", { body: JSON.stringify({ model: "droid-image", prompt, n }) })
+    const pair = await images("pair of images with webp output", 2)
+    expect((await pair.json()).data).toEqual(Array(2).fill({ b64_json: "UklGRgQAAABXRUJQ" }))
+    if (process.platform !== "win32") expect((await images("symlink output")).status).toBe(502)
+    const image = "data:image/png;base64,iVBORw0KGgo_"
+    expect((await opts.fetch(uri, { body: JSON.stringify({ model: "droid-image", prompt: "edit", image }) })).status).toBe(400)
   } finally {
     if (before === undefined) delete process.env.FACTORY_HOME_OVERRIDE
     else process.env.FACTORY_HOME_OVERRIDE = before
@@ -598,7 +832,35 @@ test("Magpie search returns native sources and multipart image edits return gene
   }
 })
 
-test("an evicted completed session resumes once with only the new prompt", async () => {
+test("checkpoint validation tolerates small clock corrections and rejects unsafe directories", async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs")
+  const { tmpdir } = await import("node:os")
+  const { join } = await import("node:path")
+  const { takeCheckpoint } = await import("./checkpoint.mjs")
+  const before = process.env.XDG_CACHE_HOME
+  const root = mkdtempSync(join(tmpdir(), "droid-skew-"))
+  process.env.XDG_CACHE_HOME = root
+  try {
+    const path = join(root, "magpie", "factory-droid", "sessions")
+    mkdirSync(path, { recursive: true })
+    const check = (skew, dir = "magpie-factory-droid-1_2-aB") => {
+      writeFileSync(join(path, "entry.json"), JSON.stringify({
+        at: Date.now() + skew, id: "s", selection: { model: "fake" }, server: "mp12345678", dir,
+        usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0 },
+      }))
+      return takeCheckpoint("entry")
+    }
+    expect(check(1000)?.id).toBe("s")
+    expect(check(60000)).toBeUndefined()
+    expect(check(0, "magpie-factory-droid-../bad")).toBeUndefined()
+  } finally {
+    if (before === undefined) delete process.env.XDG_CACHE_HOME
+    else process.env.XDG_CACHE_HOME = before
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("an evicted session with oversized text resumes once with only the new prompt", async () => {
   const { mkdtempSync, readdirSync, readFileSync, rmSync } = await import("node:fs")
   const { tmpdir } = await import("node:os")
   const { join } = await import("node:path")
@@ -609,8 +871,9 @@ test("an evicted completed session resumes once with only the new prompt", async
   process.env.FAKE_DROID_RESUME = "1"
   try {
     const headers = { "x-magpie-session": "durable-session" }
-    const messages = [{ role: "user", content: "old original question" }]
+    const messages = [{ role: "user", content: "old original question with oversized text" }]
     const first = await (await send({ messages }, undefined, headers)).json()
+    expect(first.content.at(-1).text.length).toBeGreaterThan(512_000)
     const dir = join(cache, "magpie", "factory-droid", "sessions")
     const [file] = readdirSync(dir)
     const stored = readFileSync(join(dir, file), "utf8")
@@ -671,10 +934,12 @@ test("native image calls use exactly the references submitted with this request"
     const selected = join(root, "reference-1.png")
     writeFileSync(manifest, JSON.stringify([selected]))
     const hook = fileURLToPath(new URL("./image-guard.mjs", import.meta.url))
-    const check = references => spawnSync(process.execPath, [hook, manifest], {
-      input: JSON.stringify({ tool_input: { prompt: "edit", references } }),
+    const check = (references, extra) => spawnSync(process.execPath, [hook, manifest], {
+      input: JSON.stringify({ tool_input: { prompt: "edit", references, ...extra } }),
     }).status
     expect(check([selected])).toBe(0)
+    expect(check([selected], { path: "other.png" })).toBe(2)
+    expect(check([selected], { size: { path: "other.png" } })).toBe(2)
     expect(check([])).toBe(2)
     expect(check([join(root, "other.png")])).toBe(2)
   } finally { rmSync(root, { recursive: true, force: true }) }

@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto"
 import { mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs"
-import { homedir } from "node:os"
+import { cacheDirectory, clockSkewMs } from "./platform.mjs"
 import { join } from "node:path"
 
 const lifetime = 24 * 60 * 60_000
-const directory = () => join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "magpie", "factory-droid", "sessions")
+const directory = () => cacheDirectory("sessions")
 
 // Each exact history is a single-use cursor. Claim it before advancing Droid.
 export function takeCheckpoint(key) {
@@ -14,10 +14,11 @@ export function takeCheckpoint(key) {
   try {
     renameSync(file, claimed)
     const data = JSON.parse(readFileSync(claimed, "utf8"))
-    if (Number.isSafeInteger(data.at) && Date.now() >= data.at && Date.now() - data.at < lifetime &&
+    const age = Date.now() - data.at
+    if (Number.isSafeInteger(data.at) && age >= -clockSkewMs && age < lifetime &&
         typeof data.id === "string" && typeof data.selection?.model === "string" &&
         ["inputTokens", "outputTokens", "cacheReadTokens", "cacheCreationTokens"].every(f => Number.isSafeInteger(data.usage?.[f]) && data.usage[f] >= 0) &&
-        /^magpie-factory-droid-[a-zA-Z0-9]{6}$/.test(data.dir) &&
+        /^magpie-factory-droid-[a-zA-Z0-9_-]{6}$/.test(data.dir) &&
         /^mp[0-9a-f]{8}$/.test(data.server) && /^[\w-]{1,128}$/.test(data.id)) return data
   } catch {} finally {
     try { unlinkSync(claimed) } catch {}

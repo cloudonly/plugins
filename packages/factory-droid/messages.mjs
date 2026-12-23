@@ -16,7 +16,7 @@ export function contentParts(content, inToolResult = false) {
         if (typeof block.tool_name === "string") return [text("Loaded tool: " + block.tool_name)]
         break
       case "search_result":
-        return [text([block.title, block.source].filter(Boolean).join(" ") + "\n"), ...contentParts(block.content ?? "")]
+        return [text([block.title, block.source].filter(Boolean).join(" ") + "\n"), ...contentParts(block.content ?? "", inToolResult)]
       case "document": {
         const source = block.source
         let parts
@@ -71,42 +71,68 @@ export function promptParts(messages, prefill = hasPrefill(messages)) {
     : messageParts(m))
 }
 
-// Keep the current turn intact. Remove only complete older exchanges, and
-// preserve system and developer instructions in their original positions.
+// Drop whole rounds first. A single long task can also shed older tool
+// steps, but never split a batch from its results or drop its original goal.
 export function replayPrompt(body, prepared) {
   const size = parts => parts.reduce((n, p) => n + Buffer.byteLength(p.text ?? p.data ?? ""), 0)
   const configured = Number(process.env.FACTORY_DROID_REPLAY_BYTES)
   const budget = Number.isSafeInteger(configured) && configured > 0 ? configured : 4 * 1024 * 1024
-  if (size(prepared.prompt) <= budget) return prepared.prompt
+  let bytes = size(prepared.prompt)
+  if (bytes <= budget) return prepared.prompt
   const rounds = []
-  let current = [], afterToolUse = false
-  for (const m of body.messages) {
-    // The user can send instructions before, between or after the results.
-    // These messages all belong to the same step until the assistant replies.
-    if (m.role === "assistant") afterToolUse = Array.isArray(m.content) && m.content.some(b => b?.type === "tool_use")
-    if (m.role === "user" && !afterToolUse && !(Array.isArray(m.content) && m.content.some(b => b?.type === "tool_result"))) {
+  const usesTool = m => m.role === "assistant" && Array.isArray(m.content) && m.content.some(b => b?.type === "tool_use")
+  const hasResult = m => m.role === "user" && Array.isArray(m.content) && m.content.some(b => b?.type === "tool_result")
+  // Instructions may surround a batch. Without any result before the next
+  // assistant message, the user has moved on from an unanswered call.
+  function answered(index) {
+    for (let i = index + 1; i < body.messages.length; i++) {
+      const m = body.messages[i]
+      if (m.role === "assistant") break
+      if (hasResult(m)) return true
+    }
+    return false
+  }
+  let current = [], inToolBatch = false
+  for (const [i, m] of body.messages.entries()) {
+    if (m.role === "assistant") inToolBatch = usesTool(m) && answered(i)
+    if (m.role === "user" && !inToolBatch && !hasResult(m)) {
       if (current.length) rounds.push(current)
       current = []
     }
     current.push(m)
   }
-  if (!rounds.length) return prepared.prompt
-  const fixed = m => m.role === "system" || m.role === "developer"
   const system = body.system ? [text("\nSystem instructions:\n"), ...contentParts(body.system)] : []
   const note = text("\n[Earlier exchanges were omitted to fit the replay budget.]\n")
-  const last = promptParts(current)
-  let remain = budget - size(system) - size(last) - size([note])
-  const parts = rounds.map(round => round.map(m => ({ fixed: fixed(m), parts: messageParts(m) })))
-  for (const round of parts) for (const m of round) if (m.fixed) remain -= size(m.parts)
-  let first = parts.length
-  while (first > 0) {
-    const cost = parts[first - 1].reduce((n, m) => n + (m.fixed ? 0 : size(m.parts)), 0)
-    if (cost > remain) break
-    remain -= cost
-    first--
+  const goal = new Set()
+  const firstCall = current.findIndex(usesTool)
+  if (firstCall >= 0 && firstCall !== current.findLastIndex(usesTool)) {
+    for (const m of current.slice(0, firstCall)) goal.add(m)
+    let step = 0
+    for (let i = firstCall; i < current.length; i++) {
+      if (!usesTool(current[i])) continue
+      if (i > step) rounds.push(current.slice(step, i))
+      step = i
+    }
+    current = current.slice(step)
   }
-  if (!first) return prepared.prompt
-  return [...system, note, ...parts.flatMap((round, i) => round.flatMap(m => i >= first || m.fixed ? m.parts : [])), ...last]
+  const replay = [...system]
+  let omitted = false
+  for (const round of rounds) {
+    // Decide once per batch. Account for every separate gap around retained instructions.
+    const drop = bytes > budget
+    for (const m of round) {
+      const parts = messageParts(m)
+      if (!drop || goal.has(m) || m.role === "system" || m.role === "developer") {
+        replay.push(...parts)
+        omitted = false
+      } else {
+        if (!omitted) { replay.push(note); bytes += size([note]) }
+        bytes -= size(parts)
+        omitted = true
+      }
+    }
+  }
+  return [...replay, ...promptParts(current)]
 }
 
 export function prepare(body) {
@@ -115,6 +141,11 @@ export function prepare(body) {
   const choice = body.tool_choice?.type ?? "auto"
   if (!["none", "auto", "any", "tool"].includes(choice)) throw invalid("Unsupported tool_choice.")
   if (body.tools != null && !Array.isArray(body.tools)) throw invalid("tools must be an array.")
+  const names = new Set()
+  for (const tool of body.tools ?? []) {
+    if (names.has(tool?.name)) throw invalid("Duplicate tool name.")
+    names.add(tool?.name)
+  }
   const tools = (body.tools ?? []).filter((tool) => choice !== "none" && (choice !== "tool" || tool?.name === body.tool_choice.name)).map((tool) => {
     if (typeof tool?.name !== "string" || !tool.name.trim() || tool.input_schema?.type !== "object") throw invalid("Droid requires named tools with an object input_schema.")
     return { name: tool.name, description: tool.description ?? "", inputSchema: tool.input_schema }
@@ -132,7 +163,7 @@ export function estimateTokens({ prompt, tools }) {
 }
 
 export function errorBody(error) {
-  const type = ({ 400: "invalid_request_error", 401: "authentication_error", 429: "rate_limit_error" })[error.status] ?? "api_error"
+  const type = ({ 400: "invalid_request_error", 401: "authentication_error", 403: "permission_error", 429: "rate_limit_error" })[error.status] ?? "api_error"
   return { type: "error", error: { type, message: error.message || String(error) } }
 }
 
@@ -142,8 +173,15 @@ export function messagesResponse({ body, signal, run, close, cancel = close, id 
   const message = { id, type: "message", role: "assistant", model: body.model,
     content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 0, output_tokens: 0 } }
   let controller, active, index = -1, cancelled = false
+  function disconnect() {
+    if (cancelled) return
+    cancelled = true
+    cancel()
+  }
   function emit(type, fields) {
-    if (controller && !cancelled) controller.enqueue(encoder.encode(`event: ${type}\ndata: ${JSON.stringify({ type, ...fields })}\n\n`))
+    if (!controller || cancelled) return
+    const data = encoder.encode(`event: ${type}\ndata: ${JSON.stringify({ type, ...fields })}\n\n`)
+    try { controller.enqueue(data) } catch { disconnect() }
   }
   function stopBlock() {
     if (active) emit("content_block_stop", { index })
@@ -186,12 +224,14 @@ export function messagesResponse({ body, signal, run, close, cancel = close, id 
       emit("error", errorBody(err))
     } finally {
       close()
-      if (controller && !cancelled) controller.close()
+      if (controller && !cancelled) {
+        try { controller.close() } catch { /* The reader already closed the stream. */ }
+      }
     }
   }
   if (!body.stream) return respond()
   return new Response(new ReadableStream({
-    start(c) { controller = c; void respond() },
-    cancel() { cancelled = true; cancel() },
+    start(c) { controller = c; respond().catch(error => { if (!cancelled) c.error(error) }) },
+    cancel: disconnect,
   }), { headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" } })
 }

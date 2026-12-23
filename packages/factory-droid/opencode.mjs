@@ -77,7 +77,7 @@ async function server() {
     },
     provider: { id, npm, warming: catalog.warming, models: async (_provider, ctx) => {
       const models = await catalog.models(await apiKey(ctx?.auth), ctx?.signal, ctx?.waitForCatalog)
-      if (models[imageId]) models[imageId] = imageModel
+      if (models[imageId]) models[imageId] = structuredClone(imageModel)
       return models
     } },
   }

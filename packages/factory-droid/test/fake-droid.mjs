@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict"
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs"
 import { createInterface } from "node:readline"
-import { spawn } from "node:child_process"
+import { spawn, spawnSync } from "node:child_process"
 import { join } from "node:path"
 
 function writeUsage(inputTokens, outputTokens, cacheReadTokens) {
@@ -17,6 +17,7 @@ async function waitForFile(file) {
   while (!existsSync(file)) await new Promise(resolve => setTimeout(resolve, 10))
 }
 if (process.argv.includes("--list-tools")) {
+  assert.ok(!existsSync("package.json"), "probe inherited the caller's project")
   if (probeGate) {
     writeFileSync(probeGate + ".pid", String(process.pid))
     await waitForFile(probeGate)
@@ -43,7 +44,9 @@ function ask(method, params) {
     mcp.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n")
   })
 }
-const builtin = process.argv.at(-2) === "--only-tools" ? process.argv.at(-1) : undefined
+assert.equal(process.argv.at(-2), "--only-tools")
+const allowed = process.argv.at(-1)
+const builtin = ["WebSearch", "GenerateImage"].includes(allowed) ? allowed : undefined
 const catalogFixture = process.env.FAKE_DROID_CATALOG
 const fixture = catalogFixture && JSON.parse(readFileSync(catalogFixture, "utf8"))
 const listing = fixture?.[process.env.FACTORY_API_KEY || "local"] ?? {}
@@ -52,18 +55,18 @@ if (catalogFixture) appendFileSync(catalogFixture + ".calls", "spawn\n")
 // refuses only a name it does not know. These are the levels of deepseek-v4.1-flash-1017.
 const levels = listing.picker ? ["low"] : ["off", "low", "high", "max"]
 const knownLevels = ["none", "off", "minimal", "low", "medium", "high", "xhigh", "max"]
-const defaultEffort = listing.picker ? "low" : "high"
+const defaultEffort = listing.picker && listing.picker !== "notification" ? "low" : "high"
 function optionsFor(model) {
   const effortOption = { id: listing.picker ? "effort-" + model : "effort", category: "thought_level", type: "select",
     currentValue: effort ?? defaultEffort, options: levels.map(value => ({ value, name: value })) }
   if (!listing.picker) return [effortOption]
   return [
     { id: "pick-model", category: "model", type: "select", currentValue: model,
-      options: [{ group: "Offered", options: [{ value: "fake", name: "Picker model" }, { value: "denied", disabled: true }] }] },
+      options: [{ group: "Offered", options: listing.nativeModels ?? [{ value: "fake", name: "Picker model" }, { value: "denied", disabled: true }] }] },
     effortOption,
   ]
 }
-let model = "start", effort, tools = [], promptId, waitingForTool = false, steer
+let model = "start", mode = listing.mode, effort, tools = [], promptId, waitingForTool = false, steer
 // A line on stdout that is not part of ACP, like an update notice.
 if (process.env.FAKE_DROID_NOTICE) console.log(process.env.FAKE_DROID_NOTICE)
 for await (const line of createInterface({ input: process.stdin })) {
@@ -99,7 +102,11 @@ for await (const line of createInterface({ input: process.stdin })) {
       const [server] = params.mcpServers
       if (server) {
         serverName = server.name
-        mcp = spawn(server.command, server.args, { stdio: ["pipe", "pipe", "inherit"] })
+        assert.equal(allowed, "ToolSearch,MCP:" + serverName)
+        const project = JSON.parse(readFileSync(".factory/mcp.json")).mcpServers[serverName]
+        assert.deepEqual(project.args, server.args)
+        assert.deepEqual(project.env, Object.fromEntries(server.env.map(v => [v.name, v.value])))
+        mcp = spawn(server.command, server.args, { env: { ...process.env, ...project.env }, stdio: ["pipe", "pipe", "inherit"] })
         createInterface({ input: mcp.stdout }).on("line", line => {
           const { id, result, error } = JSON.parse(line)
           const pending = awaiting.get(id)
@@ -108,26 +115,37 @@ for await (const line of createInterface({ input: process.stdin })) {
           else pending.resolve(result)
         })
         tools = (await ask("tools/list")).tools
-      }
-      reply({ id, result: { sessionId: "s", models: { currentModelId: model, availableModels: listing.availableModels }, configOptions: optionsFor(model) } })
+      } else assert.equal(allowed, builtin ?? "ToolSearch")
+      reply({ id, result: { sessionId: "s", modes: { currentModeId: mode }, models: { currentModelId: model, availableModels: listing.availableModels }, configOptions: optionsFor(model) } })
       break
     }
+    case "session/set_mode":
+      mode = params.modeId
+      reply({ id, result: {} })
+      break
     case "session/set_model":
-      if (listing.picker) assert.equal(listing.picker, "legacy-set")
+      if (listing.picker) assert.ok(["legacy-set", "legacy-notify"].includes(listing.picker))
       model = params.modelId
-      reply({ id, result: { configOptions: optionsFor(model) } })
+      reply({ id, result: listing.picker === "legacy-notify" ? {} : { configOptions: optionsFor(model) } })
       break
     case "session/set_config_option":
       if (params.configId === "pick-model") {
-        if (listing.picker === "legacy-set") {
+        if (listing.modelError) { reply({ id, error: listing.modelError }); break }
+        if (listing.picker === "legacy-set" || listing.picker === "legacy-notify") {
+          if (listing.picker === "legacy-notify") update({ sessionUpdate: "config_option_update", configOptions: optionsFor(model) })
           reply({ id, error: { code: -32601, message: "Use legacy model selection" } })
         } else {
           if (listing.picker !== "ignored") model = params.value
-          reply({ id, result: { configOptions: optionsFor(model) } })
+          if (listing.picker === "notification") {
+            update(undefined)
+            update({ sessionUpdate: "config_option_update", configOptions: optionsFor(model) })
+            reply({ id, result: {} })
+          } else reply({ id, result: { configOptions: optionsFor(model) } })
         }
         break
       }
       assert.equal(model, "fake")
+      if (catalogFixture) appendFileSync(catalogFixture + ".effort", params.value + "\n")
       assert.equal(params.configId, listing.picker ? "effort-" + model : "effort")
       if (!knownLevels.includes(params.value)) {
         reply({ id, error: { code: -32602, message: "Invalid params: Invalid reasoning effort value: " + params.value, data: { configId: params.configId, value: params.value } } })
@@ -140,25 +158,46 @@ for await (const line of createInterface({ input: process.stdin })) {
       assert.equal(params.sessionId, "s")
       const content = params.prompt.map((p) => p.text ?? p.mimeType).join("")
       if (builtin) {
+        if (listing.mode) assert.equal(mode, "normal")
+        if (listing.expectModel) assert.equal(model, listing.expectModel)
         const input = builtin === "WebSearch" ? { query: "native search" } : { prompt: "test image" }
-        update({ sessionUpdate: "tool_call", toolCallId: "native", name: builtin, status: "pending", rawInput: input })
+        update({ sessionUpdate: "tool_call", toolCallId: "native", name: builtin, status: "pending" })
+        update({ sessionUpdate: "tool_call_update", toolCallId: "foreign", name: builtin, status: "failed", rawInput: input })
+        update({ sessionUpdate: "tool_call_update", toolCallId: "native", status: "in_progress", rawInput: input })
         let text = "**First result**\n  URL: https://example.org/one\n\n  First snippet.\n---\n**Next result**\n  URL: https://example.org/two\n Second snippet.\nFound 2 results"
         if (builtin === "GenerateImage") {
           const refs = JSON.parse(readFileSync(join(process.cwd(), "references.json")))
+          if (!refs.length) assert.ok(content.includes("Omit the references parameter."))
           for (const ref of refs) assert.ok(readFileSync(ref).length)
+          const guard = settings.hooks.PreToolUse.find(entry => entry.matcher === "GenerateImage").hooks[0]
+          assert.equal(guard.args, undefined)
+          const run = references => spawnSync(guard.command, {
+            shell: true, input: JSON.stringify({ tool_input: { ...input, references, quality: "high", size: "1024x1024", aspect_ratio: "1:1" } }),
+          }).status
+          assert.equal(run(refs), 0)
+          assert.equal(run([...refs, "unauthorized.png"]), 2)
           const dir = join(process.env.FACTORY_HOME_OVERRIDE, ".factory", "generated-images")
           mkdirSync(dir, { recursive: true })
-          const dest = join(dir, "test.png")
-          writeFileSync(dest, Buffer.from("89504e470d0a1a0a00", "hex"))
+          if (content.includes("pair of images")) {
+            appendFileSync(join(dir, "started"), "1")
+            while (readFileSync(join(dir, "started"), "utf8").length < 2) await new Promise(resolve => setTimeout(resolve, 10))
+          }
+          const missing = content.includes("missing output")
+          const dest = join(dir, missing ? "private-missing-file.png" : String(process.pid) + ".image")
+          if (content.includes("symlink output")) {
+            const target = join(dir, "target.png")
+            writeFileSync(target, Buffer.from("89504e470d0a1a0a00", "hex"))
+            symlinkSync(target, dest)
+          } else if (!missing) writeFileSync(dest, Buffer.from(content.includes("webp output") ? "524946460400000057454250" : "89504e470d0a1a0a00", "hex"))
           text = "Saved to: " + dest
         }
-        update({ sessionUpdate: "tool_call_update", toolCallId: "native", name: builtin, status: "completed", rawOutput: { text } })
+        update({ sessionUpdate: "tool_call_update", toolCallId: "native", status: "completed", rawInput: listing.finalInput, rawOutput: { text } })
         reply({ id, result: { stopReason: "end_turn" } })
         break
       }
       if (waitingForTool) { steer = { id, content }; break }
       promptId = id
-      if (content.includes("check effort")) assert.equal(effort, "low")
+      if (content.includes("check effort")) assert.equal(effort ?? defaultEffort, "low")
       if (content.includes("stream-then-end")) {
         // Output keeps coming for 1.5 seconds before the turn ends.
         void (async () => {
@@ -176,10 +215,34 @@ for await (const line of createInterface({ input: process.stdin })) {
       }
       if (content.includes("wait-until-abort")) break
       if (content.includes("crash-now")) process.exit(3)
+      if (content.includes("split-limit")) {
+        process.stderr.write("HTTP 4")
+        await new Promise(resolve => setTimeout(resolve, 50))
+        process.stderr.write("29 for " + process.env.FACTORY_API_KEY + "\nUnknown tool identifier\n", () => process.exit(1))
+        break
+      }
+      if (content.includes("invalid-option")) {
+        reply({ id, error: { code: -32602, message: "The rate limit option is forbidden here" } })
+        break
+      }
+      if (content.includes("stderr-limit")) {
+        process.stderr.write("HTTP 429 for " + process.env.FACTORY_API_KEY + "\n", () => process.exit(1))
+        break
+      }
+      if (content.includes("structured-denial")) {
+        reply({ id, error: { code: -32000, message: "Rejected " + process.env.FACTORY_API_KEY, data: { status: 403 } } })
+        break
+      }
       if (content.includes("fail-now")) { reply({ id, error: { code: -32603, message: "Prompt failed" } }); break }
       if (tools.length && !content.includes('"tool_result":')) {
         const { name, inputSchema } = tools[0]
         assert.equal(inputSchema.type, "object")
+        const qualified = serverName + "__" + name
+        assert.match("mcp__" + serverName + "__" + name, /^[a-zA-Z0-9_-]{1,64}$/)
+        if (content.includes("check qualified names")) assert.ok(content.includes(qualified))
+        if (content.includes("oversized thinking")) {
+          for (let i = 0; i < 52; i++) update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "x".repeat(10000) } })
+        }
         const matcher = new RegExp(settings.hooks.PreToolUse[0].matcher)
         assert.equal(matcher.test("Execute"), true)
         assert.equal(matcher.test(serverName + "___" + name), false)
@@ -210,6 +273,9 @@ for await (const line of createInterface({ input: process.stdin })) {
       }
       update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "foreign" } }, "elsewhere")
       update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "thinking" } })
+      if (content.includes("oversized text")) {
+        for (let i = 0; i < 52; i++) update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "x".repeat(10000) } })
+      }
       update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: model + ":" + content.slice(-100) } })
       reply({ id: 90, method: "session/request_permission", params: { sessionId: "s", options: [] } })
       break
