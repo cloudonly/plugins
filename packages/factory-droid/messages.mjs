@@ -79,9 +79,12 @@ export function replayPrompt(body, prepared) {
   const budget = Number.isSafeInteger(configured) && configured > 0 ? configured : 4 * 1024 * 1024
   if (size(prepared.prompt) <= budget) return prepared.prompt
   const rounds = []
-  let current = []
+  let current = [], afterToolUse = false
   for (const m of body.messages) {
-    if (m.role === "user" && !(Array.isArray(m.content) && m.content.some(b => b?.type === "tool_result"))) {
+    // The user can send instructions before, between or after the results.
+    // These messages all belong to the same step until the assistant replies.
+    if (m.role === "assistant") afterToolUse = Array.isArray(m.content) && m.content.some(b => b?.type === "tool_use")
+    if (m.role === "user" && !afterToolUse && !(Array.isArray(m.content) && m.content.some(b => b?.type === "tool_result"))) {
       if (current.length) rounds.push(current)
       current = []
     }

@@ -24,11 +24,12 @@ export function sessionMeter(cwd, sessionId, previous = {}) {
       let totals
       const direct = { ...acp, cacheReadTokens: acp?.cachedReadTokens ?? acp?.cacheReadTokens,
         cacheCreationTokens: acp?.cachedWriteTokens ?? acp?.cacheCreationTokens }
-      // Tool boundaries often arrive just before Droid replaces the settings file.
+      // Input/output alone leave cache usage unresolved until Droid replaces
+      // the settings file. An explicit zero in ACP is a complete counter.
+      const complete = fields.every(f => valid(direct[f]))
       for (let attempt = 0; file; attempt++) {
         try { totals = JSON.parse(readFileSync(file, "utf8")).tokenUsage } catch {}
-        if (fields.some(f => valid(totals?.[f]) && totals[f] > charged[f]) ||
-            valid(direct.inputTokens) && valid(direct.outputTokens) || attempt === 6) break
+        if (complete || attempt === 6 || fields.some(f => valid(totals?.[f]) && totals[f] > charged[f])) break
         await sleep(25)
       }
       const delta = zero()

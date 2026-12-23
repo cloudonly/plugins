@@ -195,6 +195,36 @@ test("an exact session follow-up sends only the new user message", async () => {
   expect((await send({ messages }, undefined, headers)).status).toBe(502)
 })
 
+test("moving system cache markers keeps the live session and ignores the client token limit", async () => {
+  const headers = { "x-magpie-session": "cache-marks" }
+  const cache_control = { type: "ephemeral" }
+  const policy = { type: "text", text: "Answer briefly." }
+  const messages = [{ role: "user", content: "first" }]
+  const first = await (await send({ messages, system: [{ ...policy, cache_control }], max_tokens: 512 }, undefined, headers)).json()
+  messages.push({ role: "assistant", content: first.content }, { role: "user", content: "second" })
+  const next = await (await send({ messages, system: [policy], cache_control, max_tokens: 1024 }, undefined, headers)).json()
+  expect(next.content.at(-1).text).toBe("fake:\nuser:\nsecond")
+})
+
+test("cache markers and max_tokens cannot split one tool call into separate receipts", async () => {
+  const headers = { "x-magpie-session": "one-receipt" }
+  const cache_control = { type: "ephemeral" }
+  const policy = { type: "text", text: "Use report." }
+  const body = { tools: [report], system: [policy], max_tokens: 512, messages: [{ role: "user", content: "check" }] }
+  const first = await (await send(body, undefined, headers)).json()
+  body.messages.push({ role: "assistant", content: first.content })
+  const follow = (value, changes = {}) => send({ ...body, ...changes,
+    messages: [...body.messages, receipt(first.content[0], value)] }, undefined, headers)
+  const accepted = await (await follow("pass", { system: [{ ...policy, cache_control }] })).json()
+  expect(accepted.content.at(-1).text).toContain("MCP returned")
+  for (const change of [{}, { cache_control }, { max_tokens: 1024 }]) {
+    const retry = await (await follow("pass", change)).json()
+    expect(retry.id).toBe(accepted.id)
+    expect(retry.usage).toEqual({ input_tokens: 0, output_tokens: 0 })
+    expect((await follow("fail", change)).status).toBe(409)
+  }
+})
+
 test("Claude Code content blocks, disabled thinking and a local token estimate", async () => {
   const body = { model: "fake", thinking: { type: "disabled" }, messages: [{ role: "user", content: [
     { type: "tool_addition", tool: {} }, { type: "tool_removal", name: "old" },
@@ -418,7 +448,8 @@ test("a stale settings file cannot mask ACP usage or charge it twice when disk c
   try {
     const dir = join(home, ".factory", "sessions", realpathSync(home).replace(/[\\/:]/g, "-"))
     mkdirSync(dir, { recursive: true })
-    const write = (inputTokens, outputTokens) => writeFileSync(join(dir, "s.settings.json"), JSON.stringify({ tokenUsage: { inputTokens, outputTokens } }))
+    const write = (inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens) =>
+      writeFileSync(join(dir, "s.settings.json"), JSON.stringify({ tokenUsage: { inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens } }))
     const meter = sessionMeter(home, "s")
     write(12, 3)
     meter.begin()
@@ -430,6 +461,19 @@ test("a stale settings file cannot mask ACP usage or charge it twice when disk c
     meter.begin()
     setTimeout(() => write(24, 9), 25)
     expect(await meter.read()).toMatchObject({ inputTokens: 5, outputTokens: 2 })
+    // ACP supplies input and output immediately, while only the delayed
+    // settings file has the cache usage for this prompt.
+    meter.begin()
+    const delayed = Bun.sleep(25).then(() => write(31, 13, 70, 9))
+    const current = await meter.read({ inputTokens: 7, outputTokens: 4 })
+    await delayed
+    expect(current).toEqual({
+      inputTokens: 7, outputTokens: 4, cacheReadTokens: 70, cacheCreationTokens: 9,
+    })
+    meter.begin()
+    expect(await meter.read({ inputTokens: 4, outputTokens: 2, cachedReadTokens: 0, cachedWriteTokens: 0 })).toEqual({
+      inputTokens: 4, outputTokens: 2, cacheReadTokens: 0, cacheCreationTokens: 0,
+    })
   } finally {
     if (saved === undefined) delete process.env.FACTORY_HOME_OVERRIDE
     else process.env.FACTORY_HOME_OVERRIDE = saved
@@ -481,6 +525,31 @@ test("replay keeps instructions, latest user input and tool pairs together", asy
     const replay = replayPrompt(b, prepare(b)).map(p => p.text).join("")
     for (const word of ["policy", "omitted", "keep me", "current", "tool_use", "tool_result", "result"]) expect(replay).toContain(word)
     expect(replay).not.toContain("oldold")
+  } finally {
+    if (prior === undefined) delete process.env.FACTORY_DROID_REPLAY_BYTES
+    else process.env.FACTORY_DROID_REPLAY_BYTES = prior
+  }
+})
+
+test("a replay never splits a batch when user instructions surround or separate its results", async () => {
+  const { prepare, replayPrompt } = await import("./messages.mjs")
+  const prior = process.env.FACTORY_DROID_REPLAY_BYTES
+  try {
+    process.env.FACTORY_DROID_REPLAY_BYTES = "160"
+    const calls = ["a", "b"].map(id => ({ type: "tool_use", id, name: "report", input: {} }))
+    const messages = [
+      { role: "user", content: "old".repeat(100) }, { role: "assistant", content: "old answer" },
+      { role: "user", content: "current request" }, { role: "assistant", content: calls },
+    ]
+    const results = [receipt(calls[1], "large result " + "x".repeat(256)), receipt(calls[0], "last result")]
+    for (const index of [0, 1, 2]) {
+      const tail = results.toSpliced(index, 0, { role: "user", content: "summarize" })
+      const body = { model: "fake", messages: [...messages, ...tail] }
+      const replay = replayPrompt(body, prepare(body)).map(p => p.text).join("")
+      expect(replay).toContain("omitted")
+      expect(replay).not.toContain("old answer")
+      expect(replay).toEndWith(prepare({ ...body, messages: body.messages.slice(2) }).prompt.map(p => p.text).join(""))
+    }
   } finally {
     if (prior === undefined) delete process.env.FACTORY_DROID_REPLAY_BYTES
     else process.env.FACTORY_DROID_REPLAY_BYTES = prior

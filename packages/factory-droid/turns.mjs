@@ -13,14 +13,21 @@ function digest(value) {
   return createHash("sha256").update(canonical).digest("hex")
 }
 
+// Cache hints may move with the conversation. Only strip them from message
+// blocks, since a tool's input can legitimately contain a cache_control field.
+function withoutCacheHint(block) {
+  if (!block || typeof block !== "object") return block
+  const { cache_control, ...content } = block
+  if (block.type === "tool_result" && Array.isArray(block.content)) {
+    content.content = block.content.map(withoutCacheHint)
+  }
+  return content
+}
+
 function history(messages) {
   return digest(messages.map(m => {
     const blocks = typeof m.content === "string" ? [{ type: "text", text: m.content }] : m.content
-    return [m.role, blocks.filter(b => b?.type !== "thinking" && b?.type !== "redacted_thinking").map(block => {
-      if (!block || typeof block !== "object") return block
-      const { cache_control, ...content } = block
-      return content
-    })]
+    return [m.role, blocks.filter(b => b?.type !== "thinking" && b?.type !== "redacted_thinking").map(withoutCacheHint)]
   }))
 }
 
@@ -220,7 +227,9 @@ function nativeTurn(key, tools, restore) {
 }
 
 export async function runMessages({ key, headers, body, prepared, signal }) {
-  const { messages, stream, tools, tool_choice, model, output_config, reasoning_effort, ...config } = body
+  // Droid sets the output limit itself. Neither this limit nor cache hints
+  // change the ACP prompt or the identity of a pending tool result.
+  const { messages, stream, tools, tool_choice, model, output_config, reasoning_effort, cache_control, max_tokens, ...config } = body
   const effort = headers.get("x-magpie-effort") || output_config?.effort || reasoning_effort
   const selection = { model, effort }
   const rawSession = headers.get("x-magpie-session") || ""
@@ -233,12 +242,13 @@ export async function runMessages({ key, headers, body, prepared, signal }) {
     identityLines.push(line)
     return ""
   }) : value
-  const system = Array.isArray(config.system) ? config.system.map(b => b?.type === "text" ? { ...b, text: stripModel(b.text) } : b) : stripModel(config.system)
+  const instructions = Array.isArray(config.system) ? config.system.map(withoutCacheHint) : config.system
+  const system = Array.isArray(instructions) ? instructions.map(b => b?.type === "text" ? { ...b, text: stripModel(b.text) } : b) : stripModel(instructions)
   const scope = owner && digest([owner, session, headers.get("x-magpie-subagent"), headers.get("x-magpie-work-dir"), { ...config, system },
     { ...output_config, effort: undefined }, catalog, prepared.required, tool_choice?.disable_parallel_tool_use])
   const { prefix, hasToolCalls, results, extra } = continuation(messages)
   const result = results.size > 0
-  const toolScope = scope && digest([scope, selection, config.system])
+  const toolScope = scope && digest([scope, selection, instructions])
   const prefixHash = scope && prefix.length ? history(prefix) : undefined
   const previous = prefixHash ? digest([result ? toolScope : scope, prefixHash]) : undefined
   // The step that returned the last tool calls, when this request brings no result for them.
