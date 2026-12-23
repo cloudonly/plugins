@@ -309,6 +309,47 @@ test("a host that checks warming after the probe finishes still reloads the list
   expect(p.warming()).toBeUndefined()
 })
 
+test("OpenCode 2 loads the image model on startup, credential switches and sign-ins", async () => {
+  const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8"))
+  const { default: entry } = await import(pkg.exports["."])
+  configure({ one: only("chat-a"), two: { ...only("chat-b"), observeClose: true }, three: { ...only("chat-c"), observeClose: true } })
+  let connection = { type: "credential", id: "one" }
+  let events, transform, publish
+  const queue = new ReadableStream({ start(c) { events = c } })
+  const lists = new ReadableStream({ start(c) { publish = c } }).getReader()
+  const ctx = {
+    integration: {
+      transform() {},
+      connection: { active: async () => connection, resolve: async c => ({ type: "key", key: c.id }) },
+    },
+    event: { subscribe: () => queue },
+    aisdk: { hook() {} },
+    provider: { transform(fn) { transform = fn }, reload() {} },
+    model: { reload() { transform({ add: p => publish.enqueue(p.models.map(m => m.id)) }) } },
+  }
+  const gate = holdImageProbe()
+  const stop = await entry.setup(ctx)
+  try {
+    // The adapter checks warming() at startup. Chat is available first.
+    expect((await lists.read()).value).toEqual(["default", "chat-a"])
+    writeFileSync(gate, "")
+    expect((await lists.read()).value).toEqual(["default", "chat-a", "droid-image"])
+
+    for (const [id, type, chat] of [["two", "credential.switched", "chat-b"], ["three", "credential.updated", "chat-c"]]) {
+      const next = join(root, id)
+      process.env.FAKE_DROID_PROBE_GATE = next
+      connection = { type: "credential", id }
+      events.enqueue({ type, data: { integrationID: "factory-droid", credentialID: id } })
+      await waitForFile(next + ".catalog-closed")
+      writeFileSync(next, "")
+      expect((await lists.read()).value).toEqual(["default", chat, "droid-image"])
+    }
+  } finally {
+    stop()
+    events.close()
+  }
+}, 12_000)
+
 test("a refresh keeps the complete catalog while the image probe is waiting", async () => {
   process.env.FAKE_DROID_IMAGE = "1"
   configure({ "primary-secret": only("old-chat") })

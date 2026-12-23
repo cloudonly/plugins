@@ -30,13 +30,15 @@ With an API key, the plugin caches model names, image support and reasoning leve
 
 With only a local Droid login, the catalog stays in memory. The plugin refreshes it when the local credential files change. If those files do not identify the login, each lookup checks the current account independently. After a provisional lookup finishes in the background, the next lookup waits for its own chat and image checks so it can return a complete list for the current login. Tool calls use history replay when the login cannot be identified.
 
+OpenCode 2 can show chat models at startup while Droid checks image support. After a sign-in or account switch, OpenCode 2 reads the catalog only once. The plugin waits for that account's image check on this read so the image model appears without restarting OpenCode.
+
 ## Messages and tools
 
 The plugin accepts Anthropic Messages requests and returns JSON or server-sent events (SSE). It reads the top-level system instructions and the `system`, `developer`, `user` and `assistant` messages in order. It accepts inline base64 images, text documents, search results and tool references. It passes document URLs to the model as links. Setting `thinking.type` to `disabled` hides thinking blocks in the response. A final assistant message containing only text acts as a prefill for the model to continue.
 
 The request's `tools` array defines the tools available to Droid. The plugin exposes them through a temporary stdio MCP server and returns a `tool_use` block for each call. Parallel calls can appear in one assistant response. Append that response to the conversation, execute the tools in the client and return a `tool_result` for every call ID in the batch. The results can span several user messages in the same request, arrive in any order and include accompanying instructions. Missing, duplicate or unknown IDs return HTTP 400. Correct the batch and retry.
 
-When the history and configuration match, the plugin delivers each result to the waiting call. Droid can then use the result, request another tool or answer. If Droid accepts prompts while a turn is running, the plugin also delivers accompanying user instructions and subsequent system messages to that turn.
+When the history and configuration match, the plugin delivers each result to the waiting call. Moving cache markers or changing `max_tokens` preserves the call and its retry history. Droid can then use the result, request another tool or answer. If Droid accepts prompts while a turn is running, the plugin also delivers accompanying user instructions and subsequent system messages to that turn.
 
 Droid controls sampling, the output token limit and stop sequences. The `/v1/messages/count_tokens` endpoint estimates input locally from the UTF-8 text size, tool definitions and image count.
 
@@ -60,7 +62,7 @@ In a chat session, the `PreToolUse` hook allows tool discovery and the session's
 
 ## Usage and account quotas
 
-At each tool call or final answer, the plugin reads the Droid session's cumulative `tokenUsage`. It reports the increase in input, output, cache-read and cache-write tokens in both JSON and SSE responses. The plugin waits up to 150 milliseconds for a delayed file update. If ACP has already supplied counts for the turn, it can report the increase immediately. A later file update counts only tokens still outstanding. Fields missing from both sources show zero. Retrieving an answer that the client has already received adds zero usage.
+At each tool call or final answer, the plugin reads the Droid session's cumulative `tokenUsage`. It reports the increase in input, output, cache-read and cache-write tokens in both JSON and SSE responses. When ACP supplies all four counts, the plugin can report the increase immediately. If any count is missing, including cache reads or writes, the plugin waits up to 150 milliseconds for the session file to update. A later file update counts only tokens still outstanding. Fields missing from both sources show zero. Retrieving an answer that the client has already received adds zero usage.
 
 With a Factory API key, `magpie quota factory-droid` shows the account's Standard and Droid Core quota windows, plus its extra usage balance when positive. The direct provider shows the same account quota. With only a local Droid login, use `/status` in Droid to check the quota.
 

@@ -184,7 +184,7 @@ export function createCatalog() {
     }
   }
   return {
-    async models(savedKey, signal) {
+    async models(savedKey, signal, waitForCatalog = false) {
       signal?.throwIfAborted()
       const key = savedKey || process.env.FACTORY_API_KEY
       const owner = accountScope(key)
@@ -232,7 +232,7 @@ export function createCatalog() {
           trimEntries()
         })
       }
-      if (finishLocalList) await entry.pending
+      if (waitForCatalog || finishLocalList) await entry.pending
       else if (!entry.snapshot && entry.pending) await waitForFirstList(entry.firstList, signal)
       signal?.throwIfAborted()
       if (entry.pending) {

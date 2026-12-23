@@ -76,7 +76,7 @@ async function server() {
         fetch: async (request, init) => serve(request, init, await apiKey(getAuth)) }),
     },
     provider: { id, npm, warming: catalog.warming, models: async (_provider, ctx) => {
-      const models = await catalog.models(await apiKey(ctx?.auth), ctx?.signal)
+      const models = await catalog.models(await apiKey(ctx?.auth), ctx?.signal, ctx?.waitForCatalog)
       if (models[imageId]) models[imageId] = imageModel
       return models
     } },

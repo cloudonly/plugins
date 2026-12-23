@@ -11,15 +11,17 @@ const pools = {
     "muse-spark-1.2", "gemini-4-argon", "gemini-3.1-pro-preview", "gemini-3.8-flash", "gemini-3.7-flash",
     "gemini-3.6-flash", "gemini-3.5-flash", "gemini-3-flash-preview", "claude-fable-5.2",
     "gemini-4-carbon", "gemini-4-hydrogen", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra",
-    "gemini-4-neon", "muse-spark-open", "claude-opus-5-5-fast", "claude-opus-5-fast",
+    "gemini-4-neon", "muse-spark-open", "gpt-6.3-astra", "gemini-helium", "claude-opus-5-6",
+    "claude-sonnet-5-6", "claude-opus-5-5-fast", "claude-opus-5-fast",
     "claude-opus-4-8-fast", "gpt-5.5-fast", "gpt-5.4-fast", "gpt-5.3-codex-fast", "gpt-6-sol-fast",
-    "gpt-6-luna-fast", "gpt-5.6-sol-fast", "gpt-6.2-astra-fast", "gpt-6.2-sol-fast",
+    "gpt-6-luna-fast", "gpt-5.6-sol-fast", "gpt-6.2-astra-fast", "gpt-6.2-sol-fast", "gpt-6.3-astra-fast",
   ],
   core: [
     "glm-5.3", "glm-5.3-flash", "glm-5.2", "kimi-k3.1-pro", "kimi-k3", "deepseek-v4.1-flash",
     "deepseek-v4.1-flash-1017", "qwen3.8-max", "minimax-m3.1-flash", "minimax-m3", "minimax-m2.7",
     "mistral-large-4", "mistral-medium-3.5", "nemotron-3.5-super", "nemotron-3-ultra", "inkling",
-    "beam-1.0", "glm-5.2-fast",
+    "beam-1.0", "inkling-2-small", "mistral-5-flash", "mistral-5-nano", "glm-5.4",
+    "deepseek-v4.1-flash-1214", "glm-5.2-fast",
   ],
 }
 
