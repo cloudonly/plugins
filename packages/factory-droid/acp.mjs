@@ -14,6 +14,20 @@ const mcpScript = fileURLToPath(new URL("./mcp-server.mjs", import.meta.url))
 const closing = new Map()
 const children = new Map()
 
+// A client can spend ten minutes in the foreground before sending a job ID.
+// Give the return request some slack and retire the relay before Droid can
+// time out its own MCP request and continue without the client's result.
+const maxToolTime = 30 * 60_000
+const returnGrace = 60_000
+export function toolWait(calls) {
+  let longest = 10 * 60_000
+  for (const { tool } of calls) {
+    const timeout = tool.input.timeout
+    if (Number.isSafeInteger(timeout)) longest = Math.max(longest, timeout)
+  }
+  return Math.min(longest, maxToolTime) + returnGrace
+}
+
 function cleanupChildren() {
   for (const [child, cwd] of children) {
     try { child.kill("SIGKILL") } catch {}
@@ -174,9 +188,10 @@ export function prepareWorkspace({ signal, tools = [], restore, builtin }) {
     }))
     if (tools.length) {
       writeFileSync(join(cwd, "tools.json"), JSON.stringify(manifest))
-      // Droid validates MCP selectors before session/new supplies its servers.
+      // Droid reads the tool timeout from the project registration, even
+      // when session/new also supplies this server through ACP.
       writeFileSync(join(cwd, ".factory", "mcp.json"), JSON.stringify({
-        mcpServers: { [serverName]: { type: "stdio", ...server, env } },
+        mcpServers: { [serverName]: { type: "stdio", ...server, env, timeout: maxToolTime + 2 * returnGrace } },
       }))
     }
     const allowed = builtin ?? (tools.length ? "ToolSearch,MCP:" + serverName : "ToolSearch")

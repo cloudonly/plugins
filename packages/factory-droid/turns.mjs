@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { basename } from "node:path"
 import { takeCheckpoint, saveCheckpoint } from "./checkpoint.mjs"
-import { accountScope, connect, failure, workspaceReleased } from "./acp.mjs"
+import { accountScope, connect, failure, toolWait, workspaceReleased } from "./acp.mjs"
 import { contentParts, messagesResponse, promptParts, hasPrefill, replayPrompt } from "./messages.mjs"
 import { untilAborted } from "./platform.mjs"
 import { promptTimeout, sessionSettings } from "./session.mjs"
@@ -32,7 +32,6 @@ function continuation(messages) {
   return { prefix: messages.slice(0, end), hasToolCalls: ids.size > 0, results, extra: promptParts(companions, prefill) }
 }
 
-const toolWait = 10 * 60_000
 const ttl = 120_000
 // Sessions own a process. Completed HTTP replies only retain bounded data.
 const suspended = new Map()
@@ -61,6 +60,7 @@ function retain(map, key, entry, limit, lifetime = ttl) {
 function nativeTurn(key, tools, restore) {
   const queue = [], callers = new Set()
   const settings = sessionSettings()
+  let needsInstructions = !restore || tools.length > 0
   let wake, sessionId, images, closed, meter, canSteer, steering, resumable, selection
   function enqueue(event) {
     if (closed) return
@@ -81,6 +81,11 @@ function nativeTurn(key, tools, restore) {
     })
   }, onUpdate(update) {
     if (update.sessionUpdate === "config_option_update") return settings.update(update)
+    // The ACP failure can arrive before the relay's cancellation notification.
+    if (callers.size && update.sessionUpdate === "tool_call_update" && update.status === "failed" &&
+        rpc.qualifiedNames.includes(update.name) && /Request timed out/i.test(update.rawOutput?.text)) {
+      return close(failure(504, "Droid timed out waiting for a client tool."))
+    }
     if (update.content?.type !== "text") return
     const kind = { agent_message_chunk: "text", agent_thought_chunk: "thinking" }[update.sessionUpdate]
     if (kind) enqueue({ kind, text: update.content.text })
@@ -88,6 +93,9 @@ function nativeTurn(key, tools, restore) {
   function close(error = failure(502, "Droid session closed.")) {
     if (closed) return
     closed = error
+    // Keep the disk checkpoint. A late result must resume or replay rather
+    // than resolve a callback whose MCP request has already gone away.
+    for (const [id, entry] of suspended) if (entry.turn === turn) take(suspended, id)
     for (const reject of callers) reject(error)
     callers.clear()
     rpc.close(error)
@@ -96,10 +104,16 @@ function nativeTurn(key, tools, restore) {
   function checkImages(parts) {
     if (!images && parts.some(p => p.type === "image")) throw failure(400, "This Droid CLI does not accept images over ACP.")
   }
-  return {
+  const turn = {
     close,
     get alive() { return !closed && !rpc.ended },
     get canSteer() { return canSteer },
+    // Settle the old process before the next prompt establishes a new
+    // baseline. These counts belong to the reply even if resume fails.
+    previousUsage() {
+      meter = sessionMeter(rpc.cwd, restore.id, restore.usage)
+      return meter.read(undefined, { wait: false })
+    },
     steer(prompt) {
       // Droid acknowledges a concurrent prompt after the native turn ends.
       // Release the MCP result immediately after writing the new instruction.
@@ -116,18 +130,23 @@ function nativeTurn(key, tools, restore) {
       if (restore && !resumable) throw failure(502, "Droid cannot resume this session.")
       const session = await rpc.newSession()
       sessionId = session.sessionId
-      meter = sessionMeter(rpc.cwd, sessionId, restore?.usage)
+      meter ??= sessionMeter(rpc.cwd, sessionId)
       selection = await settings.open(rpc, session)
     },
     checkpoint() {
       if (resumable) return { id: sessionId, dir: basename(rpc.cwd), server: rpc.serverName, usage: meter.snapshot() }
     },
     configure(model, effort) { return selection.configure(model, effort) },
-    prompt(parts, required, fresh) {
+    prompt(parts, required) {
       checkImages(parts)
-      if (fresh) {
+      if (needsInstructions) {
+        needsInstructions = false
+        const names = new Set(tools.map(t => t.name))
         const instruction = tools.length
           ? "Use only the caller's MCP tools for actions, including file and shell operations. Droid's host tools are disabled. " +
+            (names.has("Bash") ? "Run shell commands with the client's Bash. " : "") +
+            (names.has("TaskOutput") ? "For an existing background job, check TaskOutput before starting any more work on it. " : "") +
+            (names.has("TaskCreate") && names.has("TaskUpdate") ? "Track tasks with the client's TaskCreate and TaskUpdate. " : "") +
             `For direct calls, load the qualified names with ToolSearch (${rpc.qualifiedNames.join(", ")}). ` +
             `In Script mode, replace NAME with the tool name after ${rpc.serverName}__. ` +
             `Use await tools.ToolSearch({query: "select:tools.mcp.${rpc.serverName}.NAME"}) then text(await tools.mcp.${rpc.serverName}["NAME"](args)). ` +
@@ -138,11 +157,12 @@ function nativeTurn(key, tools, restore) {
       meter.begin()
       steering = undefined
       rpc.request("session/prompt", { sessionId, prompt: parts }, promptTimeout).then(async result => {
+        if (callers.size) throw failure(502, "Droid ended a prompt with unresolved client tools.")
         await steering
         const reason = { end_turn: "end_turn", max_tokens: "max_tokens", model_context_window_exceeded: "max_tokens", refusal: "refusal" }[result?.stopReason]
         if (!reason) throw failure(502, "Droid stopped the prompt: " + (result?.stopReason ?? "unknown reason"))
         enqueue({ reason, usage: result.usage })
-      }).catch(error => enqueue({ error }))
+      }).catch(error => callers.size ? close(error) : enqueue({ error }))
       if (rpc.ended) throw failure(502, "Droid closed before accepting the prompt.")
     },
     async read(chunk, parallel) {
@@ -157,6 +177,7 @@ function nativeTurn(key, tools, restore) {
         if (event.error) throw event.error
         if (!event.kind) {
           const usage = await meter.read(event.usage)
+          if (closed) throw closed
           if (!event.tool) return { ...event, usage }
           const calls = [event]
           // The mailbox publishes calls from one scan together. Never wait for
@@ -168,6 +189,7 @@ function nativeTurn(key, tools, restore) {
       }
     },
   }
+  return turn
 }
 
 function requestContext({ key, headers, body, prepared }) {
@@ -251,6 +273,7 @@ async function startTurn(context, plan, active, signal) {
       await untilAborted(workspaceReleased(restore.dir), signal)
       signal.throwIfAborted()
       active.turn = nativeTurn(key, prepared.tools, restore)
+      active.previousUsage = await active.turn.previousUsage()
       await active.turn.open()
       continued = true
     } catch {
@@ -274,7 +297,7 @@ async function startTurn(context, plan, active, signal) {
     prompt = [{ type: "text", text: "The client already executed these tool calls. Continue from the following results.\n" },
       ...promptParts(body.messages.slice(prefix.length - 1))]
   }
-  active.turn.prompt(prompt, prepared.required, !continued)
+  active.turn.prompt(prompt, prepared.required)
   active.submitted = !!context.receiptKey
 }
 
@@ -289,11 +312,14 @@ async function readStep(context, active, id, signal, chunk) {
     if (keepHistory || requestKey) reply.append(type, text)
   }, !body.tool_choice?.disable_parallel_tool_use)
   if (event.reason === "end_turn" && prepared.required) throw failure(502, "Droid ended its turn without calling the required tool.")
+  if (active.previousUsage) {
+    for (const [field, value] of Object.entries(active.previousUsage)) event.usage[field] += value
+  }
   const calls = event.calls
   const answer = { reason: event.reason, tools: calls?.map(c => c.tool), usage: event.usage }
   if (scope && (calls || (session && event.reason === "end_turn"))) {
     const next = digest([calls ? toolScope : scope, reply.history(answer.tools)])
-    retain(suspended, next, { turn, calls, selection }, 8, calls ? toolWait : ttl)
+    retain(suspended, next, { turn, calls, selection }, 8, calls ? toolWait(calls) : ttl)
     const data = turn.checkpoint()
     if (data) saveCheckpoint(next, { ...data, selection, pending: calls?.map(c => c.tool.id) })
   } else turn.close()

@@ -1,9 +1,10 @@
 import { expect, spyOn, test } from "bun:test"
 import { spawn } from "node:child_process"
 import { EventEmitter, once } from "node:events"
-import fs, { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import fs, { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { createInterface } from "node:readline"
 import { fileURLToPath } from "node:url"
 import { publish, watchMailbox } from "./mailbox.mjs"
 
@@ -45,6 +46,42 @@ test("only complete files wake the mailbox and watch errors restore fast polling
     timeouts.mockRestore()
     intervals.mockRestore()
     watch.mockRestore()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("MCP cancellation matches the exact request ID and never replies to a cancelled call", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "droid-cancel-"))
+  const manifest = join(dir, "tools.json")
+  writeFileSync(manifest, JSON.stringify([{ name: "test" }]))
+  const child = spawn(process.execPath, [fileURLToPath(new URL("./mcp-server.mjs", import.meta.url)), manifest], { timeout: 4000 })
+  const exit = once(child, "exit")
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
+  const send = message => child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n")
+  const id = async () => JSON.parse((await lines.next()).value).id
+  const cancel = requestId => send({ method: "notifications/cancelled", params: { requestId } })
+  try {
+    for (const key of [1, "1"]) send({ id: key, method: "tools/call", params: { name: "test", arguments: { key } } })
+    cancel("missing")
+    cancel(1)
+    cancel(1)
+    send({ id: 2, method: "ping" })
+    expect(await id()).toBe(2)
+    const calls = fs.readdirSync(dir).filter(name => name.startsWith("call-")).map(name => ({
+      uuid: name.slice(5), ...JSON.parse(readFileSync(join(dir, name), "utf8")),
+    }))
+    const first = calls.find(call => call.input?.key === 1)
+    const second = calls.find(call => call.input?.key === "1")
+    expect(calls.filter(c => c.cancelled).map(c => c.cancelled)).toEqual([first.uuid])
+    for (const c of [first, second]) publish(dir, "result-" + c.uuid, { content: [] })
+    expect(await id()).toBe("1")
+    cancel("1")
+    send({ id: 3, method: "ping" })
+    expect(await id()).toBe(3)
+    expect(fs.readdirSync(dir).filter(name => name.startsWith("call-"))).toHaveLength(3)
+  } finally {
+    child.stdin.end()
+    await exit
     rmSync(dir, { recursive: true, force: true })
   }
 })

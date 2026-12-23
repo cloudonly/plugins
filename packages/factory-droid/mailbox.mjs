@@ -55,6 +55,9 @@ export function receiveToolCalls(dir, onCall, onError) {
     const path = join(dir, file)
     const call = JSON.parse(readFileSync(path, "utf8"))
     unlinkSync(path)
+    // The native prompt can no longer consume the complete batch. Stop it
+    // before Droid retries independently of the client that owns the tools.
+    if (call.cancelled) throw new Error("Droid cancelled a pending MCP tool call.")
     const id = file.slice(5)
     Promise.resolve().then(() => onCall(id, call)).then(result => {
       publish(dir, "result-" + id, result)

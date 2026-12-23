@@ -167,6 +167,24 @@ test("Claude Code replays inline instructions in order, including a trailing sys
 const report = { name: "report", input_schema: { type: "object" } }
 const receipt = (call, value) => ({ role: "user", content: [{ type: "tool_result", tool_use_id: call.id, content: value }] })
 
+test("the relay outlasts the longest client timeout, including time to return a background job", async () => {
+  const { prepareWorkspace, toolWait } = await import("./acp.mjs")
+  const { readFileSync, rmSync } = await import("node:fs")
+  const { join } = await import("node:path")
+  const { cwd, serverName } = prepareWorkspace({ tools: [{ name: "Bash", inputSchema: { type: "object" } }] })
+  try {
+    const server = JSON.parse(readFileSync(join(cwd, ".factory/mcp.json"), "utf8")).mcpServers[serverName]
+    const wait = (...values) => toolWait(values.map(timeout => ({ tool: { input: { timeout } } })))
+    expect(wait(undefined)).toBeGreaterThan(602_540)
+    expect(wait(30_000)).toBe(wait(undefined))
+    expect(wait(900_000, 30_000)).toBeGreaterThan(900_000)
+    expect(wait(30_000, 900_000)).toBe(wait(900_000))
+    expect(wait("900000", Infinity, -1)).toBe(wait(undefined))
+    expect(wait(Number.MAX_SAFE_INTEGER)).toBeLessThan(server.timeout)
+    expect(server.timeout).toBeLessThan(60 * 60_000)
+  } finally { rmSync(cwd, { recursive: true, force: true }) }
+})
+
 test("Script can discover and call the client's Read but cannot use Droid's own tools", async () => {
   const { prepareWorkspace } = await import("./acp.mjs")
   const { readFileSync, rmSync } = await import("node:fs")
@@ -391,16 +409,16 @@ test("updated tool schemas replay with the new manifest", async () => {
   expect((await (await send({ tools: [report], messages })).json()).content[0].text).toContain("MCP returned")
 })
 
-for (const resume of [false, true]) {
-  test(`an abandoned tool releases its process and accepts one late result via ${resume ? "resume" : "replay"}`, async () => {
-    const { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } = await import("node:fs")
+for (const [mode, cancelled] of [["replay", false], ["resume", false], ["replay", true], ["resume", true], ["decline", true]]) {
+  test(`a tool ${cancelled ? "cancelled by Droid" : "abandoned by the client"} accepts one late result (${mode})`, async () => {
+    const { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } = await import("node:fs")
     const { tmpdir } = await import("node:os")
     const { basename, join } = await import("node:path")
     const { workspaceReleased } = await import("./acp.mjs")
     const variables = ["FAKE_DROID_RESUME", "FAKE_DROID_WORKSPACE", "XDG_CACHE_HOME", "FACTORY_HOME_OVERRIDE"]
     const before = variables.map(k => process.env[k])
     const root = mkdtempSync(join(tmpdir(), "droid-abandoned-"))
-    if (resume) process.env.FAKE_DROID_RESUME = "1"
+    if (mode !== "replay") process.env.FAKE_DROID_RESUME = mode
     else delete process.env.FAKE_DROID_RESUME
     const marker = join(root, "workspace")
     process.env.FAKE_DROID_WORKSPACE = marker
@@ -409,18 +427,25 @@ for (const resume of [false, true]) {
     const entries = () => readdirSync(ledger).map(f => JSON.parse(readFileSync(join(ledger, f), "utf8")))
     try {
       const tools = [report], headers = { "x-magpie-session": "late-result" }
-      const messages = [{ role: "user", content: "original tool request" }]
+      const messages = [{ role: "user", content: cancelled ? "cancel the waiting relay" : "original tool request" }]
       const follow = (user, stream = false) => send({ tools, stream, messages: [...messages, user] }, undefined, headers)
       const first = await (await send({ tools, messages }, undefined, headers)).json()
       expect(first.stop_reason).toBe("tool_use")
+      if (cancelled) expect(first.usage).toMatchObject({ input_tokens: 100, output_tokens: 12, cache_read_input_tokens: 50 })
       const call = first.content[0]
       const workspace = readFileSync(marker, "utf8")
       expect(existsSync(workspace)).toBe(true)
-      const old = resume && entries().find(e => e.pending?.includes(call.id))
-      if (resume) expect(old.dir).toBe(basename(workspace))
+      const old = mode !== "replay" && entries().find(e => e.pending?.includes(call.id))
+      if (mode !== "replay") expect(old.dir).toBe(basename(workspace))
       messages.push({ role: "assistant", content: first.content })
-      const alternate = await follow({ role: "user", content: "Continue without the result." })
-      expect((await alternate.json()).stop_reason).toBe("tool_use")
+      if (cancelled) {
+        writeFileSync(join(workspace, "cancel-now"), "")
+        const end = Date.now() + 3000
+        while (existsSync(workspace) && Date.now() < end) await Bun.sleep(10)
+      } else {
+        const alternate = await follow({ role: "user", content: "Continue without the result." })
+        expect((await alternate.json()).stop_reason).toBe("tool_use")
+      }
       await workspaceReleased(basename(workspace))
       expect(existsSync(workspace)).toBe(false)
 
@@ -435,11 +460,16 @@ for (const resume of [false, true]) {
       expect(answer.id).toBe(start.message.id)
       expect(answer.stop_reason).toBe("end_turn")
       expect(answer.content.at(-1).text).toContain(attempts[accepted])
+      if (cancelled && old) {
+        // Droid wrote 15/7 more while waiting, then ACP returned 9/4 for
+        // the next prompt before that prompt's counters reached the disk.
+        expect(answer.usage).toEqual({ input_tokens: 24, output_tokens: 11, cache_read_input_tokens: 32 })
+      }
       const retry = await (await follow(receipt(call, attempts[accepted]))).json()
       expect(retry.id).toBe(answer.id)
       expect(retry.usage).toEqual({ input_tokens: 0, output_tokens: 0 })
       expect((await follow(receipt(call, "another result"))).status).toBe(409)
-      if (resume) {
+      if (mode === "resume") {
         expect(entries().find(e => e.dir === old.dir)).toMatchObject({ id: old.id })
         expect(entries().some(e => e.pending?.includes(call.id))).toBe(false)
       } else {

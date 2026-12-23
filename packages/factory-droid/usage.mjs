@@ -20,7 +20,7 @@ export function sessionMeter(cwd, sessionId, previous = {}) {
   return {
     begin() { base = { ...charged } },
     snapshot() { return { ...charged } },
-    async read(acp) {
+    async read(acp, { wait = true } = {}) {
       let totals
       const direct = { ...acp, cacheReadTokens: acp?.cachedReadTokens ?? acp?.cacheReadTokens,
         cacheCreationTokens: acp?.cachedWriteTokens ?? acp?.cacheCreationTokens }
@@ -32,7 +32,7 @@ export function sessionMeter(cwd, sessionId, previous = {}) {
         // A late cache write for the previous turn may advance just one field.
         const advanced = fields.some(f => valid(totals?.[f]) && totals[f] > charged[f])
         const caughtUp = fields.every(f => !valid(direct[f]) || (valid(totals?.[f]) && totals[f] >= base[f] + direct[f]))
-        if (complete || attempt === 6 || (advanced && caughtUp)) break
+        if (!wait || complete || attempt === 6 || (advanced && caughtUp)) break
         await sleep(25)
       }
       const delta = zero()

@@ -89,6 +89,10 @@ for await (const line of createInterface({ input: process.stdin })) {
     case "session/resume":
       assert.equal(params.sessionId, "s")
       assert.equal(realpathSync(params.cwd), realpathSync(process.cwd()))
+      if (process.env.FAKE_DROID_RESUME === "decline") {
+        reply({ id, error: { code: -32602, message: "Session unavailable" } })
+        break
+      }
       model = "fake"
       reply({ id, result: { models: { currentModelId: model }, configOptions: optionsFor(model) } })
       break
@@ -268,6 +272,14 @@ for await (const line of createInterface({ input: process.stdin })) {
           waitingForTool = true
           if (content.includes("meter steps")) writeUsage(100, 12, 50)
           const call = word => ask("tools/call", { name, arguments: scripted ? { file_path: "sample.txt" } : { word } })
+          if (content.includes("cancel the waiting relay")) {
+            writeUsage(100, 12, 50)
+            const pending = call("lime")
+            await waitForFile("cancel-now")
+            writeUsage(115, 19, 82)
+            mcp.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: seq } }) + "\n")
+            return pending
+          }
           const values = content.includes("parallel tools") ? await Promise.all([call("lime"), call("pear")]) : [await call("lime")]
           const first = values.length === 1 ? values[0] : { content: values.map(v => v.content[0]) }
           if (content.includes("fail after receipt")) {
