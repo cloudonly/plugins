@@ -167,6 +167,43 @@ test("Claude Code replays inline instructions in order, including a trailing sys
 const report = { name: "report", input_schema: { type: "object" } }
 const receipt = (call, value) => ({ role: "user", content: [{ type: "tool_result", tool_use_id: call.id, content: value }] })
 
+test("Script can discover and call the client's Read but cannot use Droid's own tools", async () => {
+  const { prepareWorkspace } = await import("./acp.mjs")
+  const { readFileSync, rmSync } = await import("node:fs")
+  const { spawnSync } = await import("node:child_process")
+  const tools = [{ name: "Read", inputSchema: { type: "object" } }]
+  for (const options of [{ tools }, {}, { builtin: "GenerateImage" }, { builtin: "WebSearch" }]) {
+    const { cwd, settings, serverName } = prepareWorkspace(options)
+    try {
+      const [guard] = JSON.parse(readFileSync(settings, "utf8")).hooks.PreToolUse
+      const blocks = name => guard.matcher === "*" || new RegExp(guard.matcher).test(name)
+      for (const name of ["Read", "Execute", "Write", "WaitFor", "ScriptOther", "other__Read", "mcp__other__Read"]) {
+        expect(blocks(name)).toBe(true)
+      }
+      expect(blocks("Script")).toBe(!options.tools)
+      if (!options.tools) continue
+      for (const name of ["ToolSearch", serverName + "__Read", serverName + "___Read", "mcp__" + serverName + "__Read"]) {
+        expect(blocks(name)).toBe(false)
+      }
+      const denied = spawnSync(guard.hooks[0].command, { cwd, shell: true, encoding: "utf8" })
+      expect(denied.status).toBe(2)
+      expect(denied.stderr).toContain("MCP")
+    } finally { rmSync(cwd, { recursive: true, force: true }) }
+  }
+})
+
+test("a Script call reaches the client and resumes with the client's result", async () => {
+  const tools = [{ name: "Read", input_schema: { type: "object", properties: { file_path: { type: "string" } } } }]
+  const messages = [{ role: "user", content: "script-only read" }]
+  const first = await (await send({ tools, messages })).json()
+  expect(first.stop_reason).toBe("tool_use")
+  expect(first.content[0]).toMatchObject({ type: "tool_use", name: "Read", input: { file_path: "sample.txt" } })
+  messages.push({ role: "assistant", content: first.content }, receipt(first.content[0], "sample from client"))
+  const last = await (await send({ tools, messages })).json()
+  expect(last.stop_reason).toBe("end_turn")
+  expect(last.content[0].text).toContain("sample from client")
+})
+
 test("forced tool choice restricts the MCP manifest and requires a call", async () => {
   const messages = [{ role: "user", content: "call report" }]
   const body = { tools: [{ name: "other", input_schema: { type: "object" } }, report], tool_choice: { type: "tool", name: "report" }, messages }

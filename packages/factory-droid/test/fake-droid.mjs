@@ -32,7 +32,7 @@ if (process.argv.includes("--list-tools")) {
 assert.deepEqual(process.argv.slice(2, 6), ["exec", "--output-format", "acp", "--settings"])
 const settings = JSON.parse(readFileSync(process.argv[6]))
 assert.equal(settings.sessionDefaultSettings.autonomyLevel, "off")
-assert.equal(settings.hooks.PreToolUse[0].hooks[0].command, "exit 2")
+assert.equal(settings.hooks.PreToolUse[0].hooks[0].onFailure, "block")
 const reply = (msg) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...msg }) + "\n")
 const update = (value, sessionId = "s") => reply({ method: "session/update", params: { sessionId, update: value } })
 let mcp, serverName, seq = 0
@@ -66,7 +66,7 @@ function optionsFor(model) {
     effortOption,
   ]
 }
-let model = "start", mode = listing.mode, effort, tools = [], promptId, waitingForTool = false, steer
+let model = "start", mode = listing.mode, effort, tools = [], promptId, waitingForTool = false, steer, approved
 // A line on stdout that is not part of ACP, like an update notice.
 if (process.env.FAKE_DROID_NOTICE) console.log(process.env.FAKE_DROID_NOTICE)
 for await (const line of createInterface({ input: process.stdin })) {
@@ -246,11 +246,28 @@ for await (const line of createInterface({ input: process.stdin })) {
         const matcher = new RegExp(settings.hooks.PreToolUse[0].matcher)
         assert.equal(matcher.test("Execute"), true)
         assert.equal(matcher.test(serverName + "___" + name), false)
-        reply({ id: 91, method: "session/request_permission", params: { sessionId: "s", toolCall: { name: serverName + "___" + name }, options: [{ kind: "allow_once", optionId: "once" }] } })
+        const scripted = content.includes("script-only read")
+        const askPermission = (id, name) => reply({ id, method: "session/request_permission", params: {
+          sessionId: "s", toolCall: { name }, options: [{ kind: "allow_once", optionId: "once" }],
+        } })
+        if (scripted) {
+          // Droid 1.40 checks the wrapper and each nested tool independently.
+          if (["Script", "ToolSearch", qualified].some(n => matcher.test(n))) {
+            update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Tool execution blocked by hook" } })
+            reply({ id, result: { stopReason: "end_turn" } })
+            break
+          }
+          assert.ok(content.includes("tools.mcp." + serverName))
+          askPermission(92, "Script")
+          askPermission(93, "Read")
+        }
+        const permission = new Promise(resolve => { approved = resolve })
+        askPermission(91, scripted ? qualified : serverName + "___" + name)
         const run = async () => {
+          await permission
           waitingForTool = true
           if (content.includes("meter steps")) writeUsage(100, 12, 50)
-          const call = word => ask("tools/call", { name, arguments: { word } })
+          const call = word => ask("tools/call", { name, arguments: scripted ? { file_path: "sample.txt" } : { word } })
           const values = content.includes("parallel tools") ? await Promise.all([call("lime"), call("pear")]) : [await call("lime")]
           const first = values.length === 1 ? values[0] : { content: values.map(v => v.content[0]) }
           if (content.includes("fail after receipt")) {
@@ -281,7 +298,8 @@ for await (const line of createInterface({ input: process.stdin })) {
       break
     }
     case undefined:
-      if (id === 91) { assert.deepEqual(result.outcome, { outcome: "selected", optionId: "once" }); break }
+      if (id === 91) { assert.deepEqual(result.outcome, { outcome: "selected", optionId: "once" }); approved(); break }
+      if (id === 92 || id === 93) { assert.equal(result.outcome.outcome, "cancelled"); break }
       assert.equal(id, 90)
       assert.deepEqual(result, { outcome: { outcome: "cancelled" } })
       reply({ id: promptId, result: { stopReason: "end_turn", usage: { inputTokens: 9, outputTokens: 4 } } })

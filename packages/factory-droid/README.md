@@ -60,7 +60,9 @@ The plugin closes the child process and removes its temporary directory when the
 
 ## Tool permissions
 
-The plugin uses `--only-tools` to select tool discovery and the temporary MCP relay for chat. Droid 1.40.0 can still list `Script` and `WaitFor` with that selection. A `PreToolUse` hook blocks other tools, including those two, and blocks all tool calls when the request has no tools. Only client tools declared for that session can receive one-time ACP approval. The host must allow Droid to run the hook. Organization policy can disable user and project hooks. The temporary directory provides a working directory, and operating-system isolation depends on the host. See [Factory's hook documentation](https://docs.factory.com/harness/hooks).
+The plugin uses `--only-tools` to select tool discovery and the temporary MCP relay for chat. Some models in Droid 1.40.0 use `Script` even for tool discovery. When the client supplies tools, the plugin allows this wrapper. Droid runs the [`PreToolUse` hook](https://docs.factory.com/harness/hooks) on each nested call too. The hook blocks Droid's own file and shell tools, `WaitFor` and unrelated MCP servers. Only client tools declared for that session can receive one-time ACP approval. Without client tools the hook blocks all chat tool calls, including `Script`.
+
+When the gateway runs on another machine, the client still performs file operations. If Droid reports a blocked local tool, check that the client supplied a suitable tool and retry through the client's MCP server. Keep the hooks enabled. The host must allow Droid to run them. Organization policy can disable user and project hooks. The temporary directory provides a working directory, and operating-system isolation depends on the host.
 
 ## Usage and account quotas
 

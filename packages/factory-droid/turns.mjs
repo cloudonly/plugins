@@ -127,7 +127,11 @@ function nativeTurn(key, tools, restore) {
       checkImages(parts)
       if (fresh) {
         const instruction = tools.length
-          ? "Use only the caller's tools on the MCP server " + rpc.serverName + ". Use ToolSearch to load them by their qualified names: " + rpc.qualifiedNames.join(", ") + ". Call them directly. " + (required ? "A caller tool is required for this turn." : "")
+          ? "Use only the caller's MCP tools for actions, including file and shell operations. Droid's host tools are disabled. " +
+            `For direct calls, load the qualified names with ToolSearch (${rpc.qualifiedNames.join(", ")}). ` +
+            `In Script mode, replace NAME with the tool name after ${rpc.serverName}__. ` +
+            `Use await tools.ToolSearch({query: "select:tools.mcp.${rpc.serverName}.NAME"}) then text(await tools.mcp.${rpc.serverName}["NAME"](args)). ` +
+            (required ? "A caller tool is required for this turn." : "")
           : "Answer the user's request directly. No tools are available."
         parts = [{ type: "text", text: instruction }, ...parts]
       }

@@ -152,9 +152,15 @@ export function prepareWorkspace({ signal, tools = [], restore, builtin }) {
   const env = process.versions.bun ? { BUN_BE_BUN: "1" } : {}
   try {
     mkdirSync(join(cwd, ".factory"))
+    // Script-only models need the wrapper even to discover MCP tools. Droid
+    // runs PreToolUse again for each nested call. Never grant Script itself
+    // an ACP permission or enable it in a chat without client tools.
     const matcher = builtin ? `^(?!${builtin}$|ToolSearch$).*` :
-      tools.length ? `^(?!ToolSearch$|${serverName}__|mcp__${serverName}__).*` : "*"
-    const guards = [{ matcher, hooks: [{ type: "command", command: "exit 2", onFailure: "block" }] }]
+      tools.length ? `^(?!Script$|ToolSearch$|${serverName}__|mcp__${serverName}__).*` : "*"
+    const deny = tools.length && !builtin
+      ? "echo Droid host tools are disabled. Use ToolSearch to find the client MCP tools. In Script call them through tools.mcp. Keep hooks enabled. 1>&2 && exit 2"
+      : "exit 2"
+    const guards = [{ matcher, hooks: [{ type: "command", command: deny, onFailure: "block" }] }]
     if (builtin === "GenerateImage") {
       const script = fileURLToPath(new URL("./image-guard.mjs", import.meta.url))
       const command = hookCommand(script, join(cwd, "references.json"))
@@ -163,7 +169,7 @@ export function prepareWorkspace({ signal, tools = [], restore, builtin }) {
     writeFileSync(settings, JSON.stringify({
       blockOnMcpLoad: true,
       sessionDefaultSettings: { interactionMode: "auto", autonomyLevel: "off" },
-      // Only discovery and this session's relay can run inside Droid.
+      // Tool execution stays with the caller unless a dedicated native tool was selected.
       hooks: { hooksDisabled: false, PreToolUse: guards },
     }))
     if (tools.length) {

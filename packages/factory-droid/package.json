@@ -1,6 +1,6 @@
 {
   "name": "@magpie-community/opencode-factory-droid-auth",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "Use a local Factory Droid CLI as a Magpie or OpenCode model provider over ACP",
   "type": "module",
   "main": "./opencode.mjs",
