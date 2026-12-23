@@ -38,6 +38,7 @@ beforeEach(() => {
   pauses = []
   timers = []
   QUEUE.now = () => clock
+  QUEUE.log = () => {}
   QUEUE.pause = async (ms, signal) => {
     if (signal?.aborted) throw signal.reason
     pauses.push(ms)
@@ -173,7 +174,7 @@ test("a wait held past the budget is the 503 with Retry-After it was, the reques
   const res = await fetch(API_CHAT, ask())
   expect(res.status).toBe(503)
   expect(res.headers.get("Retry-After")).toBe("30")
-  expect((await res.json()).error.message).toBe("Qoder queued the request for dfmodel (this plan's queue: p3, 3 ahead); try again in 30s")
+  expect((await res.json()).error.message).toBe("Qoder queued the request for dfmodel (this plan's queue: p3, 2 ahead); try again in 30s")
   expect(sent.chats.length).toBe(1)
   // 30s pauses, the last cut to what was left of the budget
   expect(pauses.reduce((a, b) => a + b, 0)).toBe(QUEUE.budget)
@@ -191,7 +192,7 @@ test("told another candidate follows, a queued request is answered at once with 
   const res = await fetch(API_CHAT, { ...ask(), headers: { "x-magpie-fallback": "1" } })
   expect(res.status).toBe(503)
   expect(res.headers.get("Retry-After")).toBe("30")
-  expect((await res.json()).error.message).toBe("Qoder queued the request for dfmodel (this plan's queue: p3, 3 ahead); try again in 30s")
+  expect((await res.json()).error.message).toBe("Qoder queued the request for dfmodel (this plan's queue: p3, 2 ahead); try again in 30s")
   expect(sent.chats.length).toBe(1)
   expect(sent.statuses.length).toBe(0)
   expect(pauses).toEqual([])
@@ -259,6 +260,82 @@ test("the queue is waited out 10 times for one request at most", async () => {
   const res = await fetch(API_CHAT, ask())
   expect(res.status).toBe(503)
   expect(sent.chats.length).toBe(11)
+})
+
+// plugins#1560 (Rhymeyoung): ZCode's request to Qoder CN's fast ended after
+// 5m26s with "Qoder queued the request for fast (this plan's queue: p2);
+// try again in 30s", which read as a wait that ran out. It was the queue
+// saying "through" ten times, 30s after each, and each resend queued
+// again; nothing anywhere said so, or what the queue had said.
+const P2 = { isQueued: true, modelKey: "fast", queueCount: 0, queueType: "p2", retryAfterSeconds: 30, serviceAvailable: true, waitTime: 0 }
+const THROUGH = { isQueued: false, modelKey: "fast", queueCount: 0, queueType: "p2", retryAfterSeconds: 30, serviceAvailable: true, waitTime: 0 }
+
+test("#1560 a request queued again after every wait the queue said was over says so, with the queue's last status", async () => {
+  const { fetch, sent } = await loader({ chats: () => refused(P2), statuses: () => status(THROUGH) })
+  const res = await fetch(API_CHAT, streamed())
+  const { lines } = await read(res)
+  const err = JSON.parse(lines.find((l) => l.line.startsWith("data:")).line.slice(5)).error
+  expect(err).toEqual({
+    message:
+      "Qoder queued the request for fast (this plan's queue: p2); try again in 30s (Qoder's queue let it through 10 times and queued each resend again; its last status: isQueued false, serviceAvailable true, queueType p2, queueCount 0, retryAfterSeconds 30, waitTime 0, modelKey fast)",
+    code: 503,
+  })
+  expect(sent.chats.length).toBe(11)
+  // ten 30s pauses, as long as the reporter's 5m26s less the calls
+  expect(pauses).toEqual(Array(10).fill(30_000))
+})
+
+test("a content refusal after the queue wait keeps its type and code in the stream", async () => {
+  const { fetch, sent } = await loader({
+    chats: (n) => (n === 1 ? refused() : new Response("Session blocked", { status: 406 })),
+    statuses: () => status({ isQueued: false, serviceAvailable: true }),
+  })
+  const res = await fetch(API_CHAT, streamed())
+  expect(res.status).toBe(200)
+  const { lines } = await read(res)
+  const data = lines.filter((l) => l.line.startsWith("data:"))
+  expect(data.length).toBe(1)
+  const err = JSON.parse(data[0].line.slice(5)).error
+  expect(err).toMatchObject({ type: "content_filter", code: 406 })
+  expect(err.message).toStartWith("Session blocked")
+  expect(sent.chats.length).toBe(2) // the queue's resend, no retry after the refusal
+})
+
+test("#1560 each step of a queued request's wait goes to magpie's log with what the queue said", async () => {
+  const logged = []
+  QUEUE.log = (l) => logged.push(l)
+  const { fetch, sent } = await loader({
+    chats: (n) => (n === 1 ? refused(P2) : answered()),
+    statuses: (n) => status(n === 1 ? { ...P2, queueCount: 2, waitTime: 40, subCode: "RESOURCE_LIMIT" } : THROUGH),
+  })
+  expect((await fetch(API_CHAT, ask())).status).toBe(200)
+  const set = sent.chats[0].request_set_id.slice(0, 8)
+  expect(logged).toEqual([
+    `qoder: dfmodel in request set ${set}: queued (10605) on send 1: isQueued true, serviceAvailable true, queueType p2, queueCount 0, retryAfterSeconds 30, waitTime 0, modelKey fast`,
+    `qoder: dfmodel in request set ${set}: queue status: isQueued true, serviceAvailable true, queueType p2, queueCount 2, retryAfterSeconds 30, waitTime 40, subCode RESOURCE_LIMIT, modelKey fast`,
+    `qoder: dfmodel in request set ${set}: queue status: isQueued false, serviceAvailable true, queueType p2, queueCount 0, retryAfterSeconds 30, waitTime 0, modelKey fast; through, sending it again`,
+  ])
+})
+
+test("#1560 a wait that ends says why in magpie's log", async () => {
+  const logged = []
+  QUEUE.log = (l) => logged.push(l)
+  let r = await loader({ chats: () => refused(), statuses: () => new Response("not found", { status: 404 }) })
+  expect((await r.fetch(API_CHAT, ask())).status).toBe(503)
+  expect(logged.at(-1)).toEndWith(": the wait ends: Qoder has no queue status here")
+
+  r = await loader({ chats: () => refused(), statuses: () => new Response("boom", { status: 500 }) })
+  expect((await r.fetch(API_CHAT, ask())).status).toBe(503)
+  expect(logged.at(-1)).toEndWith(": the wait ends: 3 status asks failed in a row")
+  expect(logged.at(-2)).toEndWith(": queue status ask failed: queue status: HTTP 500")
+
+  r = await loader({ chats: () => refused(), statuses: () => status(QUEUED) })
+  expect((await r.fetch(API_CHAT, ask())).status).toBe(503)
+  expect(logged.at(-1)).toMatch(/: the wait ran out after 240s$/)
+
+  r = await loader({ chats: () => refused(), statuses: () => status(QUEUED) })
+  expect((await r.fetch(API_CHAT, { ...ask(), headers: { "x-magpie-fallback": "1" } })).status).toBe(503)
+  expect(logged.at(-1)).toEndWith(": not waited: another candidate follows")
 })
 
 test("a cancelled request stops waiting: no status asked and no request sent after", async () => {
@@ -346,7 +423,7 @@ test("a streamed request Qoder queues is answered 200 at once, hears a comment e
   expect(res.headers.get("Content-Type")).toBe("text/event-stream")
   open()
   const { lines } = await read(res)
-  expect(lines[0].line).toBe(": Qoder queued the request for dfmodel (this plan's queue: p3, 3 ahead); try again in 30s")
+  expect(lines[0].line).toBe(": Qoder queued the request for dfmodel (this plan's queue: p3, 2 ahead); try again in 30s")
   expect(lines[0].at).toBe(began)
   // waited 20 minutes, a comment each beat of it: the timer says one each
   // time it fires, at the beat, which the test's clock keeps
@@ -373,7 +450,7 @@ test("a streamed request still queued after Qoder's hour ends its stream with th
   const data = lines.filter((l) => l.line.startsWith("data:"))
   expect(data.length).toBe(1)
   expect(JSON.parse(data[0].line.slice(5)).error).toEqual({
-    message: "Qoder queued the request for dfmodel (this plan's queue: p3, 3 ahead); try again in 30s",
+    message: "Qoder queued the request for dfmodel (this plan's queue: p3, 2 ahead); try again in 30s",
     code: 503,
   })
   expect(pauses.reduce((a, b) => a + b, 0)).toBe(60 * 60_000)
@@ -438,7 +515,7 @@ test("#1220 a streamed wait with nothing ahead and the queue's state unchanged f
   const data = lines.filter((l) => l.line.startsWith("data:"))
   expect(data.length).toBe(1)
   expect(JSON.parse(data[0].line.slice(5)).error).toEqual({
-    message: "Qoder queued the request for dfmodel (this plan's queue: p4, 1 ahead); try again in 60s (the queue hasn't moved in 5 minutes with nothing ahead)",
+    message: "Qoder queued the request for dfmodel (this plan's queue: p4); try again in 60s (the queue hasn't moved in 5 minutes with nothing ahead)",
     code: 503,
   })
   expect(pauses.reduce((a, b) => a + b, 0)).toBe(QUEUE.stuck)
@@ -501,7 +578,7 @@ test("told another candidate follows, the queued request's finish goes at once t
   const { fetch, sent } = await loader({ chats: () => refused(), statuses: () => status(QUEUED), finishes: () => new Response("boom", { status: 500 }) })
   const res = await fetch(API_CHAT, { ...ask(), headers: { "x-magpie-fallback": "1" } })
   expect(res.status).toBe(503)
-  expect((await res.json()).error.message).toBe("Qoder queued the request for dfmodel (this plan's queue: p3, 3 ahead); try again in 30s")
+  expect((await res.json()).error.message).toBe("Qoder queued the request for dfmodel (this plan's queue: p3, 2 ahead); try again in 30s")
   expect(sent.finishes.map(finishOf)).toEqual([{ signed: true, encodeVersion: "1", model_key: "dfmodel", request_set_id: sent.chats[0].request_set_id, user_id: "u1", time_consumed: 0 }])
 })
 

@@ -7,12 +7,40 @@
 // as OpenAI tool_calls. See README.md for what that costs.
 import { Doubao, DoubaoError, EFFORTS, MODELS, choose, lookup, maySpend, quotaOf, usageOf } from "./doubao.mjs"
 import { completion, errorOf, sse } from "./openai.mjs"
-import { flatten } from "./prompt.mjs"
+import { brokenToolRetryMessage, flatten, heldFrom, parse, toolsOn } from "./prompt.mjs"
+
+// Retry once (unseen if nothing streamed yet) when a tool-enabled reply writes
+// a tool call that cannot be read after bounded repair (plugins#2790).
+async function askOnce(ask, prompt, { tools, toolList, toolChoice, onUpdate, signal } = {}) {
+  if (!tools) return ask(prompt, { onUpdate, signal })
+  let shown = false
+  const hold = (r) => {
+    const t = r.text ?? ""
+    if (!shown && heldFrom(t) === 0) {
+      if (r.reasoning) onUpdate?.({ text: "", reasoning: r.reasoning })
+      return
+    }
+    shown = true
+    onUpdate?.(r)
+  }
+  const first = await ask(prompt, { onUpdate: hold, signal })
+  if (shown) return first
+  const parsed = parse(first?.text ?? "", undefined, { tools: toolList, toolChoice })
+  if (!parsed.calls.length && parsed.broken) {
+    return ask(prompt + "\n\n" + brokenToolRetryMessage(toolChoice, toolList), { onUpdate, signal })
+  }
+  return first
+}
 
 const ID = "doubao-work"
 const BASE = "https://doubao-work.invalid/v1"
 
 const BUSY = (name) => `${name}正在运行。${name}同时只能开一个，插件要用自己的${name}窗口：请先退出${name}（⌘Q）再试。`
+
+// STALE is a window this version did not start: macOS attributes its TCC
+// checks (辅助功能, so 划词) to whatever started it, which is not the app,
+// so reusing it would leave 划词 broken.
+const STALE = (name) => `${name}现在开着的窗口不是本版本启动的：macOS 把它的辅助功能判给启动它的那个程序，划词因此用不了。请退出${name}（⌘Q）再试。`
 
 const json = (status, message, type) =>
   new Response(JSON.stringify({ error: { message, type } }), { status, headers: { "Content-Type": "application/json" } })
@@ -39,6 +67,19 @@ function variantsOf(m) {
   return Object.keys(out).length ? out : null
 }
 
+// IMAGE is the model that draws: a task asked to draw with Doubao's own
+// image tool (Seedream), served at /images/generations. It gives images
+// and no text, so magpie offers it in Settings › Models › Images.
+const IMAGE = "seedream"
+const imageModel = {
+  name: "Seedream",
+  reasoning: false,
+  tool_call: false,
+  attachment: false,
+  modalities: { input: ["text"], output: ["image"] },
+  limit: { context: 0, output: 0 },
+}
+
 // models are named as Doubao's menu names them: magpie adds the
 // provider's name. Each says it takes text only, or magpie would ask
 // models.dev about another vendor's model of the same id ("auto").
@@ -57,6 +98,7 @@ function models(table = MODELS) {
       ...(m.rate > 0 ? { rate: m.rate } : {}),
       ...(variantsOf(m) ? { variants: variantsOf(m) } : {}),
     }
+  out[IMAGE] = imageModel
   return out
 }
 
@@ -72,7 +114,7 @@ export function createPlugin({ doubao = new Doubao(), newId, pick = choose } = {
     if (e?.name === "AbortError" || e?.name === "TimeoutError") throw e
     if (e?.code === "doubao_quota") return spent(e)
     const status = String(e?.code ?? "").startsWith("app_") ? 503 : e?.status ?? 502
-    return json(status, e?.code === "app_busy" ? BUSY(pick().app.name) : String(e?.message ?? e), e?.code ?? "doubao_error")
+    return json(status, e?.code === "app_busy" ? BUSY(pick().app.name) : e?.code === "app_stale" ? STALE(pick().app.name) : String(e?.message ?? e), e?.code ?? "doubao_error")
   }
   return {
     config: async (cfg) => {
@@ -152,6 +194,7 @@ export function createPlugin({ doubao = new Doubao(), newId, pick = choose } = {
               } catch (e) {
                 if (e?.code === "app_missing") return { type: "failed", error: `没有找到${app.name}，请先安装：${app.download}` }
                 if (e?.code === "app_busy") return { type: "failed", error: BUSY(app.name) }
+                if (e?.code === "app_stale") return { type: "failed", error: STALE(app.name) }
                 return { type: "failed", error: "打开豆包失败：" + String(e?.message ?? e) }
               }
               if (!s) return { type: "failed", error: "五分钟内没有在豆包窗口里登录，请再试一次。" }
@@ -172,8 +215,12 @@ export function createPlugin({ doubao = new Doubao(), newId, pick = choose } = {
           const request = input instanceof Request ? new Request(input, init) : null
           const url = new URL(request ? request.url : String(input))
           const method = request ? request.method : init.method ?? "GET"
-          if (url.origin !== new URL(BASE).origin || !url.pathname.endsWith("/chat/completions") || method !== "POST")
-            return json(404, "豆包工作只提供 chat/completions。", "not_found")
+          const ours = url.origin === new URL(BASE).origin && method === "POST"
+          if (ours && url.pathname.endsWith("/images/edits"))
+            return json(400, "豆包工作的 Seedream 只能按文字生成图片，不能改图。", "invalid_request_error")
+          const drawing = ours && url.pathname.endsWith("/images/generations")
+          if (!drawing && (!ours || !url.pathname.endsWith("/chat/completions")))
+            return json(404, "豆包工作只提供 chat/completions 和 images/generations。", "not_found")
           const signal = request ? request.signal : init.signal
           let body
           try {
@@ -181,7 +228,18 @@ export function createPlugin({ doubao = new Doubao(), newId, pick = choose } = {
           } catch {
             return json(400, "请求不是 JSON。", "invalid_request_error")
           }
-          const model = String(body.model ?? "auto").replace(/^doubao-work\//, "")
+          const model = String(body.model ?? (drawing ? IMAGE : "auto")).replace(/^doubao-work\//, "")
+          if (drawing) {
+            if (model !== IMAGE) return json(404, `没有生图模型 ${model}。豆包工作生图用 ${IMAGE}。`, "model_not_found")
+            if (!String(body.prompt ?? "").trim()) return json(400, "生图要有描述（prompt）。", "invalid_request_error")
+            try {
+              const r = await doubao.draw({ prompt: body.prompt, n: body.n, size: body.size, signal })
+              return Response.json({ created: Math.floor(Date.now() / 1000), data: r.images.map((u) => ({ url: u })) })
+            } catch (e) {
+              return failed(e)
+            }
+          }
+          if (model === IMAGE) return json(400, `${IMAGE} 是生图模型，只在 images/generations 上用。`, "invalid_request_error")
           const known = lookup(modelTable(doubao), model) || (typeof doubao?.known === "function" && (await doubao.known(model, { signal })))
           if (!known) return json(404, `没有模型 ${model}。豆包工作的模型有：${Object.keys(modelTable(doubao)).join("、")}。`, "model_not_found")
           // the client's reasoning effort, as OpenAI's chat completions or
@@ -190,11 +248,15 @@ export function createPlugin({ doubao = new Doubao(), newId, pick = choose } = {
           const prompt = flatten(body)
           const id = "chatcmpl-" + Math.random().toString(36).slice(2)
           const promptTokens = (r) => usageOf(r?.usage) || Math.ceil(prompt.length / 3)
+          const tools = toolsOn(body)
+          const toolList = tools ? body.tools : undefined
+          const toolChoice = tools ? body.tool_choice : undefined
+          const ask = (p, o) => doubao.ask(p, { model, effort, signal: o?.signal, onUpdate: o?.onUpdate })
           try {
             if (body.stream)
-              return await sse({ id, model, signal, newId, promptTokens, hold: maySpend, ask: (onUpdate, sig) => doubao.ask(prompt, { model, effort, signal: sig, onUpdate }) })
-            const final = await doubao.ask(prompt, { model, effort, signal })
-            return Response.json(completion({ id, model, final, promptTokens: promptTokens(final), newId }))
+              return await sse({ id, model, signal, newId, promptTokens, hold: maySpend, tools: toolList, toolChoice, ask: (onUpdate, sig) => askOnce(ask, prompt, { tools, toolList, toolChoice, onUpdate, signal: sig }) })
+            const final = await askOnce(ask, prompt, { tools, toolList, toolChoice, signal })
+            return Response.json(completion({ id, model, final, promptTokens: promptTokens(final), newId, tools: toolList, toolChoice }))
           } catch (e) {
             return failed(e)
           }
@@ -208,4 +270,4 @@ export default async function DoubaoWorkProvider() {
   return createPlugin()
 }
 
-export const _internal = { createPlugin, models, BASE, ID, DoubaoError }
+export const _internal = { createPlugin, models, BASE, ID, IMAGE, DoubaoError }
