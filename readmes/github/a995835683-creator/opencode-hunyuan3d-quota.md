@@ -26,13 +26,19 @@ magpie quota
 
 ## 模型调用（Agent 直接用）
 登录账号后，Magpie 的模型选择器 / 供应商页会出现「腾讯混元3D → 混元3D 文生3D」。
-在任一 Agent 里选这个模型、发一句 3D 模型描述即可：插件会用它已保存的 Cookie 调用网页端
-/api/3d/creations/generations（带签名），轮询 /api/3d/creations/detail，把 result 里的 modelUrl3d 等 JSON 返回给 Agent。
+在任一 Agent 里选这个模型、发一句 3D 模型描述即可：插件用已保存的 Cookie 调 3D Studio 的文生3D 接口
+POST /api/game3d/geometry_generation/text2geometry_v2（modelVersion v3.6，面数 2,000,000，4K 纹理），
+再用 POST /api/game3d/general_info/get_works_list 轮询 worksId 的 pipelineStatus，完成后把
+modelInfo.geometryGenerationRsp 的 glbUrl / fbxUrl / plyUrl / 封面 URL 返回给 Agent。
 当前只开 文生3D（text2ModelV3.6，1 次 1 个模型）；图片/多视图类模型需要上传图片，未开放。
+注意：同一账号有任务在跑时再提交会 429（errNo 200013 提交的任务过多），等 pipelineStatus=2 再提交；一次约 3–7 分钟，消耗 1 次今日生成次数。
+
+## 不选模型也能用（普通对话模型 + 工具）
+不用把模型选择器切到「混元3D 文生3D」。选任意普通对话模型，只要 Magpie 的 MCP 路由开着，插件的 3 个工具会通过「插件工具」MCP 服务器（`/mcp/magpie/tools`，服务器名带插件短名前缀）自动出现在 Agent 的工具列表里。对 Agent 说「用混元3D 生成一个…」，它会调 generate → 拿 worksId → 调 status 轮询到 pipelineStatus=2。不会消耗 3D 模型之外的对话额度。
 
 ## 生成工具
-- hunyuan3d_generate：参数 prompt 必填，count 1-4（默认 1），modelType 默认 text2ModelV3.6。按已登录账号顺序尝试，成功返回该账号和 creationsId。
-- hunyuan3d_status：参数 creationsId，返回 /api/3d/creations/detail 的数据。
+- hunyuan3d_generate：参数 prompt 必填。按已登录账号顺序尝试，成功返回该账号和 worksId。
+- hunyuan3d_status：参数 worksId，返回 get_works_list 的该任务数据。
 - hunyuan3d_quota_snapshot：返回最近一次聚合快照 JSON。
 
 ## 它显示什么
@@ -40,4 +46,4 @@ POST https://3d.hunyuan.tencent.com/api/3d/quotainfo，body {"sceneType":"3dCrea
 映射成 Magpie 用量窗口：used% = (totalQuota - remainQuota) / totalQuota × 100；amount/limit/unit = 已用次数/总次数/次；resetsAt = 次日 0 点（北京时间）。
 
 ## 注意
-生成会消耗该账号的今日生成次数。有效 Cookie 的真实生成链路未实测（[存疑]），接口与签名从前端包取证；无 Cookie 实测 HTTP 401。
+生成会消耗该账号的今日生成次数。已实测：有效 Cookie 走 text2geometry_v2 提交成功（worksId）→ get_works_list 轮询到 pipelineStatus=2 → 返回 glbUrl/fbxUrl/plyUrl，全程约 3–7 分钟。旧 /api/3d/creations/generations 已废弃（400 configInfo not found）。
