@@ -1,6 +1,23 @@
 import { configOption, failure, optionValues } from "./acp.mjs"
 
 export const promptTimeout = 300_000
+const effortOrder = ["none", "off", "minimal", "low", "medium", "high", "xhigh", "max"]
+
+function closestEffort(target, offered) {
+  const index = effortOrder.indexOf(target)
+  if (index < 0 || !offered.length) return target
+  let best = offered[0]
+  for (const candidate of offered.slice(1)) {
+    const ci = effortOrder.indexOf(candidate)
+    const bi = effortOrder.indexOf(best)
+    if (ci < 0) continue
+    if (bi < 0 || Math.abs(ci - index) < Math.abs(bi - index) ||
+        (Math.abs(ci - index) === Math.abs(bi - index) && ci > bi)) {
+      best = candidate
+    }
+  }
+  return best
+}
 
 // Newer agents can publish the updated pickers in session/update instead
 // of the set_config_option reply. Keep one view for chat and native tools.
@@ -57,20 +74,30 @@ export function sessionSettings() {
             if (rpc.ended || ![400, 403, 502].includes(error.status)) throw error
           }
         },
-        async configure(target, requested) {
+        async configure(target, requested, { inferred = false } = {}) {
           await select(target)
           if (requested == null || requested === effort || requested === tolerated) return
           const option = configOption(options, "thought_level")
-          if (!option) throw failure(400, "This Droid CLI does not expose a reasoning effort setting.")
-          const offered = optionValues(option).some(o => o.value === requested)
+          // Non-reasoning models do not expose thought_level; tolerate a global client effort.
+          if (!option) {
+            tolerated = requested
+            return
+          }
+          const values = optionValues(option).map(o => o.value)
+          const desired = inferred && values.length && !values.includes(requested) ? closestEffort(requested, values) : requested
+          if (desired === effort) {
+            tolerated = requested
+            return
+          }
+          const offered = values.includes(desired)
           const before = options
-          update(await rpc.request("session/set_config_option", { sessionId, configId: option.id, value: requested }))
-          if (options === before) effort = requested
-          if (offered && effort != null && effort !== requested) {
+          update(await rpc.request("session/set_config_option", { sessionId, configId: option.id, value: desired }))
+          if (options === before) effort = desired
+          if (offered && effort != null && effort !== desired) {
             throw failure(502, "Droid did not apply the requested reasoning effort.")
           }
           // Droid accepts some valid but unlisted levels by keeping its own.
-          tolerated = offered ? undefined : requested
+          tolerated = offered && desired === requested ? undefined : requested
         },
       }
     },

@@ -36,12 +36,24 @@ async function serve(request, init, key) {
     return await runMessages({ key, headers, body, prepared, signal })
   } catch (error) {
     signal?.throwIfAborted()
-    return Response.json(errorBody(error), { status: error.status || 502 })
+    const status = error.status || 502
+    const headers = {}
+    if (status === 401 && key) headers["X-Magpie-Sign-In"] = "expired"
+    if (status === 429 && error.retryAfter) headers["Retry-After"] = String(error.retryAfter)
+    return Response.json(errorBody(error), { status, headers })
   }
 }
 
-async function server() {
+async function server(input) {
   const catalog = createCatalog()
+  function standardOnly(auth, ctx) {
+    try {
+      if (input?.magpie?.option?.(id, "standard_only") === true) return true
+    } catch {}
+    return Boolean(
+      ctx?.options?.standard_only ?? auth?.metadata?.standard_only ??
+      /^(?:1|true|on|yes)$/i.test(process.env.FACTORY_DROID_STANDARD_ONLY || ""))
+  }
   return {
     config: async (config) => {
       config.provider ??= {}
@@ -68,9 +80,16 @@ async function server() {
         }) },
         { type: "api", label: "Factory API key" },
       ],
-      usage: async getAuth => {
+      options: [
+        {
+          key: "standard_only",
+          label: "Standard usage only",
+          description: "Keeps an account in routing only while its Standard usage lasts: once any Standard window (5 hours, 7 days, 30 days) is used up, magpie moves every model, Droid Core's too, to the next account until the window resets. Droid Core and Extra usage are shown but never keep an account in routing.",
+        },
+      ],
+      usage: async (getAuth, ctx) => {
         const auth = typeof getAuth === "function" ? await getAuth() : getAuth
-        return accountQuota(await apiKey(auth) || process.env.FACTORY_API_KEY, auth?.metadata?.region)
+        return accountQuota(await apiKey(auth) || process.env.FACTORY_API_KEY, auth?.metadata?.region, { standardOnly: standardOnly(auth, ctx) })
       },
       loader: async (getAuth) => ({ baseURL, apiKey: local,
         fetch: async (request, init) => serve(request, init, await apiKey(getAuth)) }),

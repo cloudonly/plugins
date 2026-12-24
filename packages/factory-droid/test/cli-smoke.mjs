@@ -7,7 +7,7 @@ import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { promisify } from "node:util"
 import { prepareWorkspace, startDroid } from "../acp.mjs"
-import { droidCommand, hookCommand } from "../platform.mjs"
+import { childEnv, droidCommand, hookCommand } from "../platform.mjs"
 
 const tools = [{ name: "smoke", description: "Check tool discovery", inputSchema: { type: "object", properties: {} } }]
 const workspace = prepareWorkspace({ tools })
@@ -60,7 +60,7 @@ try {
 
   const [bin, args] = droidCommand(["exec", "--settings", settings, "--only-tools", workspace.allowed,
     "--list-tools", "--output-format", "json"])
-  const { stdout } = await promisify(execFile)(bin, args, { cwd, timeout: 30_000, windowsVerbatimArguments: args[0] === "/d" })
+  const { stdout } = await promisify(execFile)(bin, args, { cwd, env: childEnv(), timeout: 30_000, windowsVerbatimArguments: args[0] === "/d" })
   const allowed = JSON.parse(stdout).filter(t => t.currentlyAllowed).map(t => t.llmId)
   assert.ok(allowed.includes(rpc.qualifiedNames[0]))
   assert.ok(!allowed.some(t => ["Read", "Edit", "Grep", "Glob", "Execute"].includes(t)))

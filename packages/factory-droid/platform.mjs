@@ -1,10 +1,86 @@
-import { accessSync, constants, realpathSync, statSync } from "node:fs"
+import { createHash } from "node:crypto"
+import { accessSync, constants, mkdirSync, realpathSync, statSync } from "node:fs"
 import { homedir } from "node:os"
-import { delimiter, join, resolve } from "node:path"
+import { delimiter, join, posix, resolve, win32 } from "node:path"
 
 export const factoryHome = () => process.env.FACTORY_HOME_OVERRIDE || homedir()
 export const cacheDirectory = name => join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "magpie", "factory-droid", name)
 export const clockSkewMs = 30_000
+
+export function processAlive(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false
+  try { process.kill(pid, 0); return true } catch (error) { return error.code !== "ESRCH" }
+}
+
+// Preserve user tool-manager roots when Droid runs under an isolated HOME so
+// version-manager shims (mise, asdf, volta, pyenv, etc.) still resolve binaries.
+export function toolHomes(parent = process.env, platform = process.platform) {
+  const win = platform === "win32"
+  const p = win ? win32 : posix
+  const named = name => {
+    const key = Object.keys(parent).find(k => (win ? k.toUpperCase() === name : k === name))
+    return key != null && typeof parent[key] === "string" ? parent[key] : ""
+  }
+  const home = named(win ? "USERPROFILE" : "HOME") || homedir()
+  const xdg = (name, ...dflt) => named(name) || p.join(home, ...dflt)
+  const out = {
+    MISE_CONFIG_DIR: p.join(xdg("XDG_CONFIG_HOME", ".config"), "mise"),
+    MISE_STATE_DIR: p.join(xdg("XDG_STATE_HOME", ".local", "state"), "mise"),
+    RUSTUP_HOME: p.join(home, ".rustup"),
+    CARGO_HOME: p.join(home, ".cargo"),
+  }
+  if (!win) Object.assign(out, {
+    MISE_DATA_DIR: p.join(xdg("XDG_DATA_HOME", ".local", "share"), "mise"),
+    MISE_CACHE_DIR: p.join(platform === "darwin" ? xdg("XDG_CACHE_HOME", "Library", "Caches") : xdg("XDG_CACHE_HOME", ".cache"), "mise"),
+    MISE_TILDE_HOME: home,
+    ASDF_DATA_DIR: p.join(home, ".asdf"),
+    ASDF_CONFIG_FILE: p.join(home, ".asdfrc"),
+    VOLTA_HOME: p.join(home, ".volta"),
+    PYENV_ROOT: p.join(home, ".pyenv"),
+    RBENV_ROOT: p.join(home, ".rbenv"),
+    NODENV_ROOT: p.join(home, ".nodenv"),
+  })
+  for (const name of Object.keys(out)) if (named(name)) delete out[name]
+  return out
+}
+
+// API-key runs do not need the user's personal ~/.factory or ~/.agents skills.
+// Give each API key an isolated home unless the caller overrode FACTORY_HOME_OVERRIDE
+// or opted out via FACTORY_DROID_ISOLATE_HOME=0.
+export function runtimeHome(key, env = process.env) {
+  if (env.FACTORY_HOME_OVERRIDE) return env.FACTORY_HOME_OVERRIDE
+  const apiKey = key || env.FACTORY_API_KEY
+  if (!apiKey || /^(?:0|false|off|no)$/i.test(env.FACTORY_DROID_ISOLATE_HOME || "")) return homedir()
+  const id = createHash("sha256").update(apiKey).digest("hex").slice(0, 16)
+  const dir = join(cacheDirectory("homes"), id)
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  return dir
+}
+
+export function childEnv(key, home, parent = process.env, platform = process.platform) {
+  const win = platform === "win32"
+  const env = {}
+  const names = new Map()
+  const assign = source => {
+    for (const [k, value] of Object.entries(source || {})) {
+      if (value === undefined) continue
+      const norm = win ? k.toUpperCase() : k
+      if (names.has(norm)) delete env[names.get(norm)]
+      names.set(norm, k)
+      env[k] = value
+    }
+  }
+  const filtered = Object.fromEntries(Object.entries(parent || {}).filter(([k]) =>
+    !/^MAGPIE_/i.test(k) && !/^FACTORY_REQUIRE_FOLDER_TRUST$/i.test(k)))
+  assign(filtered)
+  const isolate = home && !parent.FACTORY_HOME_OVERRIDE && home !== homedir()
+  if (isolate) {
+    assign(toolHomes(parent, platform))
+    assign({ HOME: home, FACTORY_HOME_OVERRIDE: home, ...(win ? { USERPROFILE: home } : {}) })
+  }
+  if (key) assign({ FACTORY_API_KEY: key })
+  return env
+}
 
 // Resolve before changing cwd. GUI applications may not inherit the login PATH.
 function executable() {

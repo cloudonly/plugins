@@ -1,18 +1,21 @@
 import { spawn } from "node:child_process"
-import { mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { lstatSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { basename, join } from "node:path"
 import { createInterface } from "node:readline"
 import { fileURLToPath } from "node:url"
 import { createHash, randomUUID } from "node:crypto"
+import { acquireSessionLease, forgetSession, pruneSessions, recordSession, removeSessionDir } from "./checkpoint.mjs"
 import { receiveToolCalls } from "./mailbox.mjs"
-import { droidCommand, factoryHome, hookCommand } from "./platform.mjs"
+import { childEnv, droidCommand, factoryHome, hookCommand, processAlive, runtimeHome } from "./platform.mjs"
 
 const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url)))
 const clientInfo = { name: pkg.name, version: pkg.version }
 const mcpScript = fileURLToPath(new URL("./mcp-server.mjs", import.meta.url))
 const closing = new Map()
 const children = new Map()
+const activeSlugs = new Set()
+let swept = false
 
 // A client can spend ten minutes in the foreground before sending a job ID.
 // Give the return request some slack and retire the relay before Droid can
@@ -29,9 +32,10 @@ export function toolWait(calls) {
 }
 
 function cleanupChildren() {
-  for (const [child, cwd] of children) {
+  for (const [child, { cwd, releaseLease }] of children) {
     try { child.kill("SIGKILL") } catch {}
     try { rmSync(cwd, { recursive: true, force: true }) } catch {}
+    try { releaseLease?.() } catch {}
   }
 }
 
@@ -57,10 +61,11 @@ export function optionValues(option) {
   })
 }
 
-// Hash the key or a local credential generation. Never read credential files.
+// Hash the key or a local credential generation together with the effective
+// runtime HOME so checkpoints and caches stay partitioned across HOME changes.
 export function accountScope(key) {
-  const home = factoryHome()
   const apiKey = key || process.env.FACTORY_API_KEY
+  const home = apiKey ? runtimeHome(key) : factoryHome()
   let identity = apiKey
   if (!apiKey) {
     const stamps = []
@@ -76,9 +81,45 @@ export function accountScope(key) {
   return createHash("sha256").update(JSON.stringify([home, identity])).digest("hex")
 }
 
-function alive(pid) {
-  if (!Number.isSafeInteger(pid) || pid <= 0) return true
-  try { process.kill(pid, 0); return true } catch (error) { return error.code !== "ESRCH" }
+const WORKSPACE_DIR = /^magpie-factory-droid-[a-zA-Z0-9_-]{6}$/
+const PROBE_DIR = /^magpie-droid-probe-[a-zA-Z0-9_-]{6}$/
+const SERVER_ID = /^mp[0-9a-f]{8}$/
+
+function validOwner(owner, isProbe) {
+  if (!owner || typeof owner !== "object" || Array.isArray(owner)) return false
+  if (!Number.isSafeInteger(owner.host) || owner.host <= 0) return false
+  if (owner.child !== undefined && (!Number.isSafeInteger(owner.child) || owner.child <= 0)) return false
+  if (isProbe) return owner.kind === "factory-droid-probe"
+  return owner.kind === "factory-droid-workspace" || (owner.kind === undefined && typeof owner.server === "string" && SERVER_ID.test(owner.server))
+}
+
+// Sweep only directories that prove ownership via a valid non-symlink owner.json
+// belonging to dead host and child PIDs. Unknown directories are never touched.
+export function sweepStaleWorkspaces(root = tmpdir()) {
+  let removed = 0
+  let entries
+  try { entries = readdirSync(root) } catch { return 0 }
+  for (const name of entries) {
+    const isWorkspace = WORKSPACE_DIR.test(name)
+    const isProbe = !isWorkspace && PROBE_DIR.test(name)
+    if (!isWorkspace && !isProbe) continue
+    const dir = join(root, name)
+    if (closing.has(dir) || [...children.values()].some(entry => entry.cwd === dir)) continue
+    try {
+      const st = lstatSync(dir, { throwIfNoEntry: false })
+      if (!st || st.isSymbolicLink() || !st.isDirectory()) continue
+      const ownerPath = join(dir, "owner.json")
+      const ownerStat = lstatSync(ownerPath, { throwIfNoEntry: false })
+      if (!ownerStat || ownerStat.isSymbolicLink() || !ownerStat.isFile()) continue
+      const owner = JSON.parse(readFileSync(ownerPath, "utf8"))
+      if (!validOwner(owner, isProbe)) continue
+      if (owner.host === process.pid || processAlive(owner.host)) continue
+      if (owner.child !== undefined && processAlive(owner.child)) continue
+      rmSync(dir, { recursive: true, force: true })
+      removed++
+    } catch {}
+  }
+  return removed
 }
 
 function restoreDirectory(cwd, server) {
@@ -86,7 +127,9 @@ function restoreDirectory(cwd, server) {
     if (error.code !== "EEXIST") throw error
   }
   const owner = JSON.parse(readFileSync(join(cwd, "owner.json"), "utf8"))
-  if (owner.server !== server || alive(owner.host) || alive(owner.child)) throw failure(409, "Droid workspace is still in use.")
+  if (!validOwner(owner, false) || owner.server !== server || processAlive(owner.host) || (owner.child !== undefined && processAlive(owner.child))) {
+    throw failure(409, "Droid workspace is still in use.")
+  }
   // A crashed host left a private mailbox behind. Start the resumed server
   // with an empty directory so it cannot deliver an old tool invocation.
   const orphan = cwd + "." + randomUUID()
@@ -111,6 +154,15 @@ function relayTools(tools) {
   return { manifest, originals }
 }
 
+function retryAfterSeconds(data) {
+  if (!data || typeof data !== "object") return undefined
+  const raw = data.retryAfter ?? data.retry_after
+  if (Number.isFinite(Number(raw)) && Number(raw) > 0) return Math.ceil(Number(raw))
+  const reset = typeof data.resetAt === "string" ? Date.parse(data.resetAt)
+    : Number.isFinite(Number(data.resetAt)) ? Number(data.resetAt) : NaN
+  if (Number.isFinite(reset) && reset > Date.now()) return Math.max(1, Math.ceil((reset - Date.now()) / 1000))
+}
+
 function rpcFailure(err, key) {
   const detail = typeof err.data?.details === "string" ? err.data.details : err.message
   const message = typeof detail === "string" && detail ? detail : "Droid ACP request failed"
@@ -121,7 +173,9 @@ function rpcFailure(err, key) {
     : /\b(rate[_ -]?limit(?:ed|_error|_exceeded)?|too many requests|HTTP 429)\b/i.test(reason) ? 429
     : /\b(forbidden|permission_denied|HTTP 403)\b/i.test(reason) ? 403
     : err.code === -32000 ? 401 : 502
-  return Object.assign(failure(status, (key ? message.replaceAll(key, "[redacted]") : message).slice(0, 2000)), { rpcCode: err.code })
+  const retryAfter = status === 429 ? retryAfterSeconds(err.data) : undefined
+  return Object.assign(failure(status, (key ? message.replaceAll(key, "[redacted]") : message).slice(0, 2000)),
+    { rpcCode: err.code, ...(retryAfter ? { retryAfter } : {}) })
 }
 
 // Keep a bounded partial line for split diagnostics. Only a recognized
@@ -154,6 +208,10 @@ function readDiagnostics(stderr) {
 export function prepareWorkspace({ signal, tools = [], restore, builtin }) {
   signal?.throwIfAborted()
   if (builtin && !["WebSearch", "GenerateImage"].includes(builtin)) throw failure(400, "Unknown native Droid tool.")
+  if (!swept) {
+    swept = true
+    sweepStaleWorkspaces()
+  }
   const { manifest, originals } = relayTools(tools)
   const cwd = restore ? join(tmpdir(), restore.dir) : mkdtempSync(join(tmpdir(), "magpie-factory-droid-"))
   // A running owner can still be using this workspace. Never overwrite it.
@@ -165,6 +223,7 @@ export function prepareWorkspace({ signal, tools = [], restore, builtin }) {
   const server = { command: process.execPath, args: [mcpScript, join(cwd, "tools.json")] }
   const env = process.versions.bun ? { BUN_BE_BUN: "1" } : {}
   try {
+    writeFileSync(join(cwd, "owner.json"), JSON.stringify({ kind: "factory-droid-workspace", version: 1, server: serverName, host: process.pid }), { mode: 0o600 })
     mkdirSync(join(cwd, ".factory"))
     // Script-only models need the wrapper even to discover MCP tools. Droid
     // runs PreToolUse again for each nested call. Never grant Script itself
@@ -210,30 +269,35 @@ export function connect(options) {
 export function startDroid(workspace, options = {}) {
   const { cwd, settings, serverName, allowed } = workspace
   const { key, signal } = options
-  let child
+  const home = runtimeHome(key)
+  let child, releaseLease
   try {
     signal?.throwIfAborted()
     const [bin, args] = droidCommand(["exec", "--output-format", "acp", "--settings", settings, "--only-tools", allowed])
     child = spawn(bin, args, {
       cwd, stdio: ["pipe", "pipe", "pipe"], windowsHide: true, windowsVerbatimArguments: args[0] === "/d",
-      env: key ? { ...process.env, FACTORY_API_KEY: key } : process.env,
+      env: childEnv(key, home),
     })
-    if (child.pid) writeFileSync(join(cwd, "owner.json"), JSON.stringify({ server: serverName, host: process.pid, child: child.pid }), { mode: 0o600 })
+    if (child.pid) {
+      writeFileSync(join(cwd, "owner.json"), JSON.stringify({ kind: "factory-droid-workspace", version: 1, server: serverName, host: process.pid, child: child.pid }), { mode: 0o600 })
+      releaseLease = acquireSessionLease(home, basename(cwd), child.pid)
+    }
   } catch (error) {
+    releaseLease?.()
     child?.kill()
     rmSync(cwd, { recursive: true, force: true })
     throw error
   }
   if (!children.size) process.once("exit", cleanupChildren)
-  children.set(child, cwd)
-  return jsonRpcTransport(child, workspace, options)
+  children.set(child, { cwd, releaseLease })
+  return jsonRpcTransport(child, { ...workspace, home, releaseLease }, options)
 }
 
 function jsonRpcTransport(child, workspace, { key, signal, onUpdate = () => {}, onCall }) {
-  const { cwd, serverName, qualifiedNames, bridgeNames, originals, mcpServers, builtin, restore } = workspace
+  const { cwd, home, releaseLease, serverName, qualifiedNames, bridgeNames, originals, mcpServers, builtin, restore } = workspace
   const pending = new Map()
   let ended, sessionId, supportsClose, released, waitingForTools = false, nextId = 0
-  let mailbox
+  let mailbox, sessionSlug, keepSession = !!restore
   const write = (message) => child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n")
   const settle = (id, err, result) => {
     const { resolve, reject, timer } = pending.get(id)
@@ -271,6 +335,14 @@ function jsonRpcTransport(child, workspace, { key, signal, onUpdate = () => {}, 
   child.once("close", (code) => {
     close(diagnostic() ?? failure(502, `Droid exited before completing the ACP request (exit ${code}).`))
     try { rmSync(cwd, { recursive: true, force: true, maxRetries: 3 }) } catch {}
+    if (sessionSlug) {
+      activeSlugs.delete(sessionSlug)
+      if (!keepSession) {
+        if (removeSessionDir(home, sessionSlug) !== "kept") forgetSession(home, sessionSlug)
+      } else recordSession(home, sessionSlug)
+    }
+    releaseLease?.()
+    pruneSessions({ activeSlugs })
     children.delete(child)
     if (!children.size) process.removeListener("exit", cleanupChildren)
     closing.delete(cwd)
@@ -314,7 +386,8 @@ function jsonRpcTransport(child, workspace, { key, signal, onUpdate = () => {}, 
     })
   }
   return {
-    close, request, serverName, qualifiedNames, cwd,
+    close, request, serverName, qualifiedNames, bridgeNames, cwd, home,
+    preserveSession(keep = true) { keepSession = !!keep },
     waitForTools(wait) {
       if (waitingForTools === wait) return
       waitingForTools = wait
@@ -334,6 +407,10 @@ function jsonRpcTransport(child, workspace, { key, signal, onUpdate = () => {}, 
     async newSession() {
       if (mcpServers.length) mailbox = receiveToolCalls(cwd, (id, call) =>
         onCall(id, { ...call, name: originals.get(call.name) ?? call.name }), close)
+      try {
+        sessionSlug = realpathSync(cwd).replace(/[\\/:]/g, "-")
+        activeSlugs.add(sessionSlug)
+      } catch {}
       const session = restore
         ? await request("session/resume", { cwd, mcpServers, sessionId: restore.id })
         : await request("session/new", { cwd, mcpServers })

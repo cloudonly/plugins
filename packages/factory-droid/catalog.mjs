@@ -4,7 +4,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
-import { cacheDirectory, clockSkewMs, droidCommand, executableIdentity, untilAborted } from "./platform.mjs"
+import { cacheDirectory, childEnv, clockSkewMs, droidCommand, executableIdentity, runtimeHome, untilAborted } from "./platform.mjs"
 import { modelLimits } from "./quota.mjs"
 import { accountScope, configOption, connect, failure, optionValues } from "./acp.mjs"
 
@@ -47,15 +47,24 @@ function normalize(models, image) {
 
 // Whether the installed Droid offers GenerateImage. A second Droid process answers.
 async function hasImageTool(key, signal) {
+  if (signal?.aborted) return undefined
   let cwd, closed
   try {
     cwd = mkdtempSync(join(tmpdir(), "magpie-droid-probe-"))
+    writeFileSync(join(cwd, "owner.json"), JSON.stringify({ kind: "factory-droid-probe", version: 1, host: process.pid }), { mode: 0o600 })
     const [bin, args] = droidCommand(["exec", "--list-tools"])
     const probe = runCLI(bin, args, {
-      cwd, env: key ? { ...process.env, FACTORY_API_KEY: key } : process.env,
+      cwd, env: childEnv(key, runtimeHome(key)),
       signal, timeout: 15_000, killSignal: "SIGKILL", windowsHide: true, windowsVerbatimArguments: args[0] === "/d",
     })
-    closed = new Promise(resolve => probe.child.once("close", resolve))
+    const child = probe.child
+    if (child?.pid) {
+      writeFileSync(join(cwd, "owner.json"), JSON.stringify({ kind: "factory-droid-probe", version: 1, host: process.pid, child: child.pid }), { mode: 0o600 })
+    }
+    closed = child ? Promise.all([
+      !child.pid || child.exitCode !== null || child.signalCode !== null ? Promise.resolve() : new Promise(resolve => child.once("exit", resolve)),
+      new Promise(resolve => child.once("close", resolve)),
+    ]) : undefined
     const { stdout } = await probe
     return /^\s*(?:[•*-]\s*)?GenerateImage\b/m.test(stdout)
   } catch { return undefined } finally {

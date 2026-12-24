@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto"
+import { join } from "node:path"
 
 const retryBytes = 512_000
+const PATH_KEY = /^(?:file_?path|path|dir|directory|cwd|workdir|target_file|notebook_path)$/i
 
-function canonical(value) {
+export function canonical(value) {
   return JSON.stringify(value, (_, object) => {
     if (!object || Array.isArray(object) || typeof object !== "object") return object
     return Object.fromEntries(Object.keys(object).sort().map(key => [key, object[key]]))
@@ -11,6 +13,64 @@ function canonical(value) {
 
 export function digest(value) {
   return createHash("sha256").update(canonical(value)).digest("hex")
+}
+
+export function normalizePath(value) {
+  if (typeof value !== "string") return ""
+  let s = value.trim()
+  if (s.length > 1) s = s.replace(/[\\/]+$/, "")
+  if (s === "/private/tmp" || s.startsWith("/private/tmp/")) s = s.slice("/private".length)
+  else if (s === "/private/var" || s.startsWith("/private/var/")) s = s.slice("/private".length)
+  return s
+}
+
+export function stripLeadingCd(command, workDir) {
+  if (!workDir || typeof command !== "string") return command
+  const match = /^\s*cd\s+(?:"([^"]+)"|'([^']+)'|([^\s;&\n]+))\s*(?:&&|;|\n)\s*([\s\S]*)$/.exec(command)
+  if (!match || !match[4].trim()) return command
+  const target = match[1] ?? match[2] ?? match[3]
+  if (normalizePath(target) !== normalizePath(workDir)) return command
+  return match[4]
+}
+
+function isDefaultEquivalent(name, key, value, schema) {
+  const props = schema?.properties && typeof schema.properties === "object" ? schema.properties : undefined
+  const prop = props && Object.hasOwn(props, key) && props[key] && typeof props[key] === "object" ? props[key] : undefined
+  if (prop && Object.hasOwn(prop, "default")) return canonical(value) === canonical(prop.default)
+  if (value === false) {
+    if (key === "replace_all" && ((prop && prop.type === "boolean") || (!props && name === "Edit"))) return true
+    if (prop && prop.type === "boolean" && typeof prop.description === "string" && /\bdefault(?:s\s+to)?[:=\s]+false\b/i.test(prop.description)) return true
+  }
+  return false
+}
+
+// Normalize only provably equivalent client canonicalizations (declared defaults,
+// Edit's replace_all: false, redundant cd <workDir> &&, and matching workDir paths)
+// while preserving real argument changes so edited inputs never hit stale caches.
+export function normalizeToolInput(name, input, options) {
+  if (!options || !input || typeof input !== "object" || Array.isArray(input)) return input
+  const { schemas, workDir } = options
+  const schema = schemas?.get(name)
+  const out = {}
+  for (const [k, raw] of Object.entries(input)) {
+    if (raw === undefined) continue
+    if (isDefaultEquivalent(name, k, raw, schema)) continue
+    let val = raw
+    if (typeof val === "string") {
+      if (workDir && /^(?:command|cmd)$/i.test(k)) {
+        const stripped = stripLeadingCd(val, workDir)
+        if (stripped !== val) val = stripped.trim()
+      } else if (PATH_KEY.test(k) && val) {
+        if (workDir && !/^(?:~|\/|[A-Za-z]:[\\/])/.test(val) && !/[*?]/.test(val) && !val.split(/[\\/]/).includes("..")) {
+          val = normalizePath(join(workDir, val))
+        } else if (/^(?:\/|[A-Za-z]:[\\/])/.test(val)) {
+          val = normalizePath(val)
+        }
+      }
+    }
+    out[k] = val
+  }
+  return out
 }
 
 // Cache hints may move with the conversation. Only strip them from message
@@ -24,21 +84,29 @@ export function withoutCacheHint(block) {
   return content
 }
 
-function normalized(messages) {
+function normalizeHistoryBlock(block, options) {
+  const clean = withoutCacheHint(block)
+  if (clean?.type === "tool_use" && options) {
+    return { ...clean, input: normalizeToolInput(clean.name, clean.input, options) }
+  }
+  return clean
+}
+
+function normalized(messages, options) {
   return messages.map(m => {
     const blocks = typeof m.content === "string" ? [{ type: "text", text: m.content }] : m.content
-    return [m.role, blocks.filter(b => b?.type !== "thinking" && b?.type !== "redacted_thinking").map(withoutCacheHint)]
+    return [m.role, blocks.filter(b => b?.type !== "thinking" && b?.type !== "redacted_thinking").map(b => normalizeHistoryBlock(b, options))]
   })
 }
 
-export const history = messages => digest(normalized(messages))
+export const history = (messages, options) => digest(normalized(messages, options))
 
 // Append an assistant message to the same canonical JSON used by history().
 // Only needed once a reply outgrows the retry cache. A chunk boundary can
 // fall between the two UTF-16 code units of a character.
-function streamingHistory(messages) {
+function streamingHistory(messages, options) {
   const hash = createHash("sha256")
-  hash.update(canonical(normalized(messages)).slice(0, -1))
+  hash.update(canonical(normalized(messages, options)).slice(0, -1))
   hash.update(messages.length ? ',["assistant",[' : '["assistant",[')
   let separator = "", writing = false, carry = ""
   function endText() {
@@ -61,7 +129,7 @@ function streamingHistory(messages) {
     finish(tools) {
       endText()
       for (const tool of tools) {
-        hash.update(separator + canonical(withoutCacheHint(tool)))
+        hash.update(separator + canonical(normalizeHistoryBlock(tool, options)))
         separator = ","
       }
       return hash.update("]]]").digest("hex")
@@ -69,7 +137,7 @@ function streamingHistory(messages) {
   }
 }
 
-export function captureReply(messages) {
+export function captureReply(messages, options) {
   let bytes = 0, blocks = [], stream
   return {
     append(type, text) {
@@ -77,7 +145,7 @@ export function captureReply(messages) {
       bytes += Buffer.byteLength(text)
       if (bytes > retryBytes) {
         if (messages) {
-          stream = streamingHistory(messages)
+          stream = streamingHistory(messages, options)
           for (const block of blocks) stream.append(block.type, block[block.type])
           stream.append(type, text)
         }
@@ -89,7 +157,7 @@ export function captureReply(messages) {
     },
     history(tools = []) {
       if (stream) return stream.finish(tools)
-      return history([...messages, { role: "assistant", content: blocks.concat(tools) }])
+      return history([...messages, { role: "assistant", content: blocks.concat(tools) }], options)
     },
     retryBlocks(tools) {
       if (blocks && (!tools || bytes + Buffer.byteLength(JSON.stringify(tools)) <= retryBytes)) return blocks

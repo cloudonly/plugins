@@ -31,12 +31,12 @@ async function lookupRegion(key, get) {
 }
 
 // These windows mirror the Factory subscription. Model selection stays in Droid.
-export async function accountQuota(key, region) {
+export async function accountQuota(key, region, { standardOnly = false } = {}) {
   if (!key) return { error: "An API key is required to read Factory limits. Local Droid logins can use /status.", signIn: "kept" }
   const headers = { Authorization: "Bearer " + key, Accept: "application/json", "X-Factory-Client": "cli" }
   const get = async url => {
     const r = await fetch(url, { headers, signal: AbortSignal.timeout(8_000), redirect: "error" })
-    if (!r.ok) throw new Error("Factory quota request returned HTTP " + r.status)
+    if (!r.ok) throw Object.assign(new Error("Factory quota request returned HTTP " + r.status), { status: r.status })
     return r.json()
   }
   try {
@@ -46,11 +46,21 @@ export async function accountQuota(key, region) {
     const windows = []
     const extra = limits.extraUsageAllowed === true && limits.extraUsageBalanceCents > 0
     for (const [pool, prefix] of [["standard", ""], ["core", "Droid Core · "]]) {
+      const core = pool === "core"
       for (const [field, name, span] of periods) {
         const w = limits.limits?.[pool]?.[field]
         if (!Number.isFinite(w?.usedPercent)) continue
-        const win = { name: prefix + name, used: Math.max(0, Math.min(100, w.usedPercent)), span, models: [...pools[pool]] }
-        if (extra) win.aside = true
+        const win = { name: prefix + name, used: Math.max(0, Math.min(100, w.usedPercent)), span }
+        if (standardOnly) {
+          if (core) {
+            win.aside = true
+            win.models = [...pools.core]
+          }
+        } else {
+          if (extra) win.aside = true
+          if (core) win.models = [...pools.core]
+          else win.notModels = [...pools.core]
+        }
         const end = w.windowEnd
         if (end) {
           const date = new Date(/^\d+$/.test(end) ? Number(end) : end)
@@ -64,5 +74,11 @@ export async function accountQuota(key, region) {
     }
     if (!windows.length) throw new Error("Factory reported no usage limits for this account.")
     return { windows, signIn: "kept" }
-  } catch (error) { return { error: error.message, signIn: "kept" } }
+  } catch (error) {
+    if (error?.status === 401) {
+      regions.delete(createHash("sha256").update(key).digest("hex"))
+      return { error: error.message, signIn: "expired" }
+    }
+    return { error: error.message, signIn: "kept" }
+  }
 }

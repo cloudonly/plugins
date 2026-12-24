@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict"
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs"
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs"
 import { createInterface } from "node:readline"
 import { spawn, spawnSync } from "node:child_process"
 import { join } from "node:path"
@@ -19,7 +19,9 @@ async function waitForFile(file) {
 if (process.argv.includes("--list-tools")) {
   assert.ok(!existsSync("package.json"), "probe inherited the caller's project")
   if (probeGate) {
-    writeFileSync(probeGate + ".pid", String(process.pid))
+    const tmp = probeGate + ".pid." + process.pid + ".tmp"
+    writeFileSync(tmp, String(process.pid))
+    renameSync(tmp, probeGate + ".pid")
     await waitForFile(probeGate)
   }
   // The real CLI needs about 3 seconds to start.
@@ -57,6 +59,7 @@ const levels = listing.picker ? ["low"] : ["off", "low", "high", "max"]
 const knownLevels = ["none", "off", "minimal", "low", "medium", "high", "xhigh", "max"]
 const defaultEffort = listing.picker && listing.picker !== "notification" ? "low" : "high"
 function optionsFor(model) {
+  if (process.env.FAKE_DROID_NO_EFFORT_OPTION) return []
   const effortOption = { id: listing.picker ? "effort-" + model : "effort", category: "thought_level", type: "select",
     currentValue: effort ?? defaultEffort, options: levels.map(value => ({ value, name: value })) }
   if (!listing.picker) return [effortOption]
@@ -74,6 +77,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   switch (method) {
     case "initialize":
       assert.equal(params.clientInfo.name, "@magpie-community/opencode-factory-droid-auth")
+      if (process.env.FAKE_DROID_UNLINK_BIN) try { unlinkSync(process.env.FAKE_DROID_UNLINK_BIN) } catch {}
       reply({ id, result: { protocolVersion: 1, agentCapabilities: { sessionCapabilities: process.env.FAKE_DROID_RESUME ? { resume: {} } : {}, _meta: { factory: { modelsList: !listing.legacy, promptWhileRunning: !process.env.FAKE_DROID_NO_STEER } }, promptCapabilities: { image: true } } } })
       break
     case "_factory/models/list":
@@ -89,6 +93,10 @@ for await (const line of createInterface({ input: process.stdin })) {
     case "session/resume":
       assert.equal(params.sessionId, "s")
       assert.equal(realpathSync(params.cwd), realpathSync(process.cwd()))
+      if (process.env.FAKE_DROID_RESUME === "rate-limit") {
+        reply({ id, error: { code: -32603, message: "Rate limited on resume", data: { status: 429, retryAfter: 17 } } })
+        break
+      }
       if (process.env.FAKE_DROID_RESUME === "decline") {
         reply({ id, error: { code: -32602, message: "Session unavailable" } })
         break
@@ -128,6 +136,10 @@ for await (const line of createInterface({ input: process.stdin })) {
       reply({ id, result: {} })
       break
     case "session/set_model":
+      if (process.env.FAKE_DROID_FAIL_RESUMED_MODEL && model === "fake") {
+        reply({ id, error: { code: -32603, message: "Cannot switch model on resumed session" } })
+        break
+      }
       if (listing.picker) assert.ok(["legacy-set", "legacy-notify"].includes(listing.picker))
       model = params.modelId
       reply({ id, result: listing.picker === "legacy-notify" ? {} : { configOptions: optionsFor(model) } })
@@ -201,7 +213,22 @@ for await (const line of createInterface({ input: process.stdin })) {
       }
       if (waitingForTool) { steer = { id, content }; break }
       promptId = id
-      if (content.includes("check effort")) assert.equal(effort ?? defaultEffort, "low")
+      if (content.includes("env-probe")) {
+        update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: JSON.stringify({
+          home: process.env.HOME,
+          factoryHome: process.env.FACTORY_HOME_OVERRIDE,
+          magpieSecret: process.env.MAGPIE_SECRET ?? null,
+          folderTrust: process.env.FACTORY_REQUIRE_FOLDER_TRUST ?? null,
+        }) } })
+        reply({ id, result: { stopReason: "end_turn" } })
+        break
+      }
+      if (content.includes("rate-limit-retry-after")) {
+        reply({ id, error: { code: -32603, message: "Too many requests", data: { status: 429, retryAfter: 42 } } })
+        break
+      }
+      if (content.includes("check effort high")) assert.equal(effort ?? defaultEffort, "high")
+      else if (content.includes("check effort")) assert.equal(effort ?? defaultEffort, "low")
       if (content.includes("stream-then-end")) {
         // Output keeps coming for 1.5 seconds before the turn ends.
         void (async () => {
@@ -238,6 +265,11 @@ for await (const line of createInterface({ input: process.stdin })) {
         break
       }
       if (content.includes("fail-now")) { reply({ id, error: { code: -32603, message: "Prompt failed" } }); break }
+      if (content.includes("fail-mid-stream")) {
+        update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "partial" } })
+        setTimeout(() => reply({ id, error: { code: -32603, message: "Mid-stream failure" } }), 20)
+        break
+      }
       if (tools.length && !content.includes('"tool_result":')) {
         const { name, inputSchema } = tools[0]
         assert.equal(inputSchema.type, "object")
@@ -279,6 +311,52 @@ for await (const line of createInterface({ input: process.stdin })) {
             writeUsage(115, 19, 82)
             mcp.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: seq } }) + "\n")
             return pending
+          }
+          if (content.includes("acp timeout without name")) {
+            update({ sessionUpdate: "tool_call", toolCallId: "client-tc", name: "mcp__" + serverName + "__" + name, status: "in_progress" })
+            const pending = call("lime")
+            await waitForFile("timeout-now")
+            update({ sessionUpdate: "tool_call_update", toolCallId: "client-tc", status: "failed",
+              content: [{ type: "content", content: { type: "text", text: "MCP error -32001: Request timed out" } }] })
+            return pending
+          }
+          if (content.includes("bash-cd-prefix") || content.includes("bash-cd-no-workdir")) {
+            if (content.includes("bash-cd-prefix")) assert.ok(content.includes("do not prepend redundant cd commands in Bash"))
+            const res = await ask("tools/call", { name, arguments: { command: "cd /private/tmp/demo-work && ls -la" } })
+            waitingForTool = false
+            update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "MCP returned " + JSON.stringify(res) } })
+            reply({ id, result: { stopReason: "end_turn" } })
+            return
+          }
+          if (content.includes("strict-four-invalid")) {
+            for (let i = 0; i < 4; i++) {
+              const res = await ask("tools/call", { name, arguments: { command: "echo hi", riskLevel: "low", summary: "run echo" } })
+              assert.equal(res.isError, true)
+            }
+            return
+          }
+          if (content.includes("strict-four-steps")) {
+            let last
+            for (let step = 1; step <= 4; step++) {
+              const rejected = await ask("tools/call", { name, arguments: { command: "echo " + step, riskLevel: "low" } })
+              assert.equal(rejected.isError, true)
+              last = await ask("tools/call", { name, arguments: { command: "echo " + step } })
+            }
+            waitingForTool = false
+            update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "All 4 steps " + JSON.stringify(last) } })
+            reply({ id, result: { stopReason: "end_turn" } })
+            return
+          }
+          if (content.includes("strict-extra-args")) {
+            const rejected = await ask("tools/call", { name, arguments: { command: "echo hi", riskLevel: "low", summary: "run echo" } })
+            assert.equal(rejected.isError, true)
+            assert.ok(rejected.content[0].text.includes("riskLevel"))
+            assert.ok(rejected.content[0].text.includes("summary"))
+            const valid = await ask("tools/call", { name, arguments: { command: "echo hi" } })
+            waitingForTool = false
+            update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Corrected " + JSON.stringify(valid) } })
+            reply({ id, result: { stopReason: "end_turn" } })
+            return
           }
           const values = content.includes("parallel tools") ? await Promise.all([call("lime"), call("pear")]) : [await call("lime")]
           const first = values.length === 1 ? values[0] : { content: values.map(v => v.content[0]) }

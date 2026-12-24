@@ -41,11 +41,27 @@ export function contentParts(content, inToolResult = false) {
         }
         break
       case "tool_use":
+      case "server_tool_use":
+      case "mcp_tool_use":
         if (typeof block.id !== "string" || !block.id || typeof block.name !== "string" || !block.name) break
-        return [text(JSON.stringify({ tool_use: block.name, id: block.id, input: block.input }))]
+        return [text(JSON.stringify({ [block.type]: block.name, id: block.id, input: block.input }))]
       case "tool_result":
         if (typeof block.tool_use_id !== "string" || !block.tool_use_id) throw invalid("tool_result requires a tool_use_id.")
         return [text(JSON.stringify({ tool_result: block.tool_use_id, is_error: !!block.is_error })), ...contentParts(block.content ?? "", true)]
+      case "web_search_tool_result":
+      case "web_fetch_tool_result":
+      case "mcp_tool_result": {
+        if (typeof block.tool_use_id !== "string" || !block.tool_use_id) break
+        const header = text(JSON.stringify({ [block.type]: block.tool_use_id, is_error: !!block.is_error }))
+        if (typeof block.content === "string") return [header, text(block.content)]
+        if (Array.isArray(block.content)) {
+          const items = block.content.map(item => typeof item === "string" ? item
+            : item?.type === "text" && typeof item.text === "string" ? item.text
+            : JSON.stringify(item))
+          return [header, text(items.join("\n"))]
+        }
+        return [header, text(JSON.stringify(block.content ?? ""))]
+      }
       case "thinking":
       case "redacted_thinking": return []
     }
@@ -103,6 +119,7 @@ export function replayPrompt(body, prepared) {
   }
   const system = body.system ? [text("\nSystem instructions:\n"), ...contentParts(body.system)] : []
   const note = text("\n[Earlier exchanges were omitted to fit the replay budget.]\n")
+  const imageNote = text("\n[Earlier image omitted to fit the replay budget.]\n")
   const goal = new Set()
   const firstCall = current.findIndex(usesTool)
   if (firstCall >= 0 && firstCall !== current.findLastIndex(usesTool)) {
@@ -115,24 +132,73 @@ export function replayPrompt(body, prepared) {
     }
     current = current.slice(step)
   }
-  const replay = [...system]
-  let omitted = false
-  for (const round of rounds) {
-    // Decide once per batch. Account for every separate gap around retained instructions.
-    const drop = bytes > budget
-    for (const m of round) {
-      const parts = messageParts(m)
-      if (!drop || goal.has(m) || m.role === "system" || m.role === "developer") {
-        replay.push(...parts)
-        omitted = false
-      } else {
-        if (!omitted) { replay.push(note); bytes += size([note]) }
-        bytes -= size(parts)
-        omitted = true
+  const rendered = rounds.map(round => round.map(m => ({ m, parts: messageParts(m) })))
+  // Strip earlier images before dropping entire conversation rounds so a
+  // past screenshot does not wipe out surrounding text context.
+  if (bytes > budget) {
+    const imageNoteBytes = size([imageNote])
+    for (const round of rendered) {
+      for (const item of round) {
+        if (bytes <= budget) break
+        item.parts = item.parts.map(part => {
+          if (part.type !== "image" || bytes <= budget) return part
+          const saved = Buffer.byteLength(part.data ?? "") - imageNoteBytes
+          if (saved <= 0) return part
+          bytes -= saved
+          return imageNote
+        })
       }
     }
   }
+  const replay = [...system]
+  const noteBytes = size([note])
+  let dropped = [], droppedBytes = 0
+  function flush() {
+    if (!dropped.length) return
+    if (droppedBytes > noteBytes) {
+      replay.push(note)
+      bytes -= droppedBytes - noteBytes
+    } else replay.push(...dropped)
+    dropped = []
+    droppedBytes = 0
+  }
+  for (const round of rendered) {
+    // Decide once per batch. Never replace a gap smaller than the omission note.
+    const drop = bytes - Math.max(0, droppedBytes - noteBytes) > budget
+    if (!drop) flush()
+    for (const { m, parts } of round) {
+      if (!drop || goal.has(m) || m.role === "system" || m.role === "developer") {
+        flush()
+        replay.push(...parts)
+      } else {
+        dropped.push(...parts)
+        droppedBytes += size(parts)
+      }
+    }
+  }
+  flush()
   return [...replay, ...promptParts(current)]
+}
+
+const HOSTED_SERVER_TOOL = /^(?:web_search|web_fetch|code_execution|tool_search_tool)(?:_\d{8}|_latest)?$/
+const BUILTIN_CLIENT_SCHEMAS = [
+  [/^bash(?:_\d{8}|_latest)?$/, { type: "object", properties: { command: { type: "string" }, restart: { type: "boolean" } } }],
+  [/^(?:text_editor|str_replace_(?:based_)?edit_tool)(?:_\d{8}|_latest)?$/, { type: "object", properties: { command: { type: "string" }, path: { type: "string" } } }],
+]
+
+function normalizeTool(tool) {
+  if (typeof tool?.name !== "string" || !tool.name.trim()) throw invalid("Droid requires named tools with an object input_schema.")
+  if (typeof tool.type === "string" && !tool.input_schema) {
+    if (HOSTED_SERVER_TOOL.test(tool.type)) return null
+    const builtin = BUILTIN_CLIENT_SCHEMAS.find(([re]) => re.test(tool.type))
+    if (builtin) return { name: tool.name, description: tool.description ?? "", inputSchema: builtin[1] }
+  }
+  const schema = tool.input_schema
+  if (schema && typeof schema === "object" && !Array.isArray(schema) && schema.type === undefined && schema.properties && typeof schema.properties === "object") {
+    return { name: tool.name, description: tool.description ?? "", inputSchema: { type: "object", ...schema } }
+  }
+  if (schema?.type !== "object") throw invalid("Droid requires named tools with an object input_schema.")
+  return { name: tool.name, description: tool.description ?? "", inputSchema: schema }
 }
 
 export function prepare(body) {
@@ -146,10 +212,10 @@ export function prepare(body) {
     if (names.has(tool?.name)) throw invalid("Duplicate tool name.")
     names.add(tool?.name)
   }
-  const tools = (body.tools ?? []).filter((tool) => choice !== "none" && (choice !== "tool" || tool?.name === body.tool_choice.name)).map((tool) => {
-    if (typeof tool?.name !== "string" || !tool.name.trim() || tool.input_schema?.type !== "object") throw invalid("Droid requires named tools with an object input_schema.")
-    return { name: tool.name, description: tool.description ?? "", inputSchema: tool.input_schema }
-  })
+  const tools = (body.tools ?? [])
+    .filter((tool) => choice !== "none" && (choice !== "tool" || tool?.name === body.tool_choice.name))
+    .map(normalizeTool)
+    .filter(Boolean)
   const required = choice === "tool" || choice === "any"
   if (required && !tools.length) throw invalid("The required tool is missing from tools.")
   const prompt = (body.system ? [text("\nSystem instructions:\n"), ...contentParts(body.system)] : []).concat(promptParts(body.messages))
@@ -167,21 +233,66 @@ export function errorBody(error) {
   return { type: "error", error: { type, message: error.message || String(error) } }
 }
 
+function streamStartMs() {
+  const raw = Number(process.env.FACTORY_DROID_STREAM_START_MS)
+  return Number.isFinite(raw) && raw > 0 ? raw : 15_000
+}
+
 // Translate a single sequence of ACP chunks for both Anthropic transports.
-export function messagesResponse({ body, signal, run, close, cancel = close, id = "msg_" + randomUUID() }) {
+// Streaming responses defer HTTP 200 headers until the first emitted chunk,
+// turn completion, or startMs so immediate 429/401/5xx errors keep their HTTP
+// status and headers (e.g. Retry-After, X-Magpie-Sign-In) for gateway routing.
+export function messagesResponse({ body, signal, run, close, cancel = close, id = "msg_" + randomUUID(), keepaliveMs = 15_000, startMs = streamStartMs() }) {
   const encoder = new TextEncoder()
   const message = { id, type: "message", role: "assistant", model: body.model,
     content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 0, output_tokens: 0 } }
-  let controller, active, index = -1, cancelled = false
+  let controller, active, index = -1, cancelled = false, keepalive, startTimer, committed = false
+  let resolveReady, rejectReady
+  const ready = body.stream ? new Promise((resolve, reject) => { resolveReady = resolve; rejectReady = reject }) : null
+  const stream = body.stream ? new ReadableStream({
+    start(c) { controller = c },
+    cancel: disconnect,
+  }) : null
+  function stopStartTimer() {
+    if (!startTimer) return
+    clearTimeout(startTimer)
+    startTimer = undefined
+  }
+  function stopKeepalive() {
+    if (!keepalive) return
+    clearInterval(keepalive)
+    keepalive = undefined
+  }
+  function startKeepalive() {
+    if (!controller || cancelled || !committed || !(keepaliveMs > 0)) return
+    stopKeepalive()
+    keepalive = setInterval(() => {
+      if (!controller || cancelled) return stopKeepalive()
+      try { controller.enqueue(encoder.encode(": ping\n\n")) } catch { disconnect() }
+    }, keepaliveMs)
+    keepalive.unref?.()
+  }
+  function commit() {
+    if (!body.stream || committed || cancelled) return
+    committed = true
+    stopStartTimer()
+    resolveReady(new Response(stream, { headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" } }))
+    emit("message_start", { message })
+  }
   function disconnect() {
     if (cancelled) return
     cancelled = true
+    stopStartTimer()
+    stopKeepalive()
     cancel()
   }
   function emit(type, fields) {
     if (!controller || cancelled) return
     const data = encoder.encode(`event: ${type}\ndata: ${JSON.stringify({ type, ...fields })}\n\n`)
-    try { controller.enqueue(data) } catch { disconnect() }
+    try {
+      controller.enqueue(data)
+      startKeepalive()
+    } catch { disconnect() }
   }
   function stopBlock() {
     if (active) emit("content_block_stop", { index })
@@ -197,15 +308,16 @@ export function messagesResponse({ body, signal, run, close, cancel = close, id 
   function chunk(type, value) {
     if (!value) return
     if (type === "thinking" && body.thinking?.type === "disabled") return
+    if (body.stream) commit()
     if (active?.type !== type) startBlock({ type, [type]: "" })
     if (!body.stream) active[type] += value
     emit("content_block_delta", { index, delta: { type: type + "_delta", [type]: value } })
   }
   async function respond() {
     try {
-      emit("message_start", { message })
       const { reason, usage, tools = [] } = await run(chunk)
       signal?.throwIfAborted()
+      if (body.stream) commit()
       for (const tool of tools) {
         startBlock({ type: "tool_use", id: tool.id, name: tool.name, input: {} })
         if (!body.stream) active.input = tool.input
@@ -218,20 +330,32 @@ export function messagesResponse({ body, signal, run, close, cancel = close, id 
       if (usage?.cacheCreationTokens) message.usage.cache_creation_input_tokens = usage.cacheCreationTokens
       emit("message_delta", { delta: { stop_reason: reason, stop_sequence: null }, usage: message.usage })
       emit("message_stop", {})
-      if (!controller) return Response.json(message)
+      if (!body.stream) return Response.json(message)
     } catch (err) {
-      if (!controller) throw err
+      if (!body.stream) throw err
+      if (!committed) {
+        stopStartTimer()
+        rejectReady(err)
+        return
+      }
       emit("error", errorBody(err))
     } finally {
+      stopStartTimer()
+      stopKeepalive()
       close()
-      if (controller && !cancelled) {
+      if (controller && committed && !cancelled) {
         try { controller.close() } catch { /* The reader already closed the stream. */ }
       }
     }
   }
   if (!body.stream) return respond()
-  return new Response(new ReadableStream({
-    start(c) { controller = c; respond().catch(error => { if (!cancelled) c.error(error) }) },
-    cancel: disconnect,
-  }), { headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" } })
+  if (startMs > 0) {
+    startTimer = setTimeout(commit, startMs)
+    startTimer.unref?.()
+  }
+  respond().catch(error => {
+    if (!committed) rejectReady(error)
+    else if (!cancelled) controller?.error(error)
+  })
+  return ready
 }

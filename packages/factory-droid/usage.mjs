@@ -9,10 +9,10 @@ const fields = ["inputTokens", "outputTokens", "cacheReadTokens", "cacheCreation
 const zero = () => Object.fromEntries(fields.map(key => [key, 0]))
 const valid = value => Number.isSafeInteger(value) && value >= 0
 
-export function sessionMeter(cwd, sessionId, previous = {}) {
+export function sessionMeter(cwd, sessionId, previous = {}, home = factoryHome()) {
   const dir = realpathSync(cwd).replace(/[\\/:]/g, "-")
   const file = /^[\w-]+$/.test(sessionId)
-    ? join(factoryHome(), ".factory", "sessions", dir, sessionId + ".settings.json")
+    ? join(home, ".factory", "sessions", dir, sessionId + ".settings.json")
     : undefined
   const charged = zero()
   for (const field of fields) if (valid(previous[field])) charged[field] = previous[field]

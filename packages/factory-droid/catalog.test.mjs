@@ -529,6 +529,25 @@ for (const outcome of ["refused", "empty", "legacy"]) {
     }
     await p.warming()
     const pid = Number(readFileSync(gate + ".pid", "utf8"))
+    expect(pid).toBeGreaterThan(0)
     expect(() => process.kill(pid, 0)).toThrow()
   })
 }
+
+test.skipIf(process.platform === "win32")("an ENOENT image probe finishes cleanly instead of hanging on exit", async () => {
+  const { chmodSync, copyFileSync } = await import("node:fs")
+  const vanishing = join(root, "vanishing-droid.mjs")
+  copyFileSync(process.env.FACTORY_DROID_BIN, vanishing)
+  chmodSync(vanishing, 0o755)
+  process.env.FACTORY_DROID_BIN = vanishing
+  process.env.FAKE_DROID_UNLINK_BIN = vanishing
+  configure({ "primary-secret": only("chat") })
+  try {
+    const p = await host()
+    const models = await list(p)
+    expect(Object.keys(models)).toEqual(["default", "chat"])
+    await p.warming()
+  } finally {
+    delete process.env.FAKE_DROID_UNLINK_BIN
+  }
+}, 5_000)

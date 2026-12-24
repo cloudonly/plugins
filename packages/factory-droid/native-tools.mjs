@@ -21,7 +21,7 @@ export async function invokeBuiltin({ key, signal, name, prompt, matches, setup 
     const call = { ...previous, ...update, rawInput }
     calls.set(id, call)
     if (matches && !matches(call.rawInput)) return
-    if (call.status === "completed") finish(call)
+    if (call.status === "completed") finish({ ...call, home: rpc.home })
     if (update.status === "failed") reject(failure(502, "Droid " + name + " failed."))
   } })
   try {

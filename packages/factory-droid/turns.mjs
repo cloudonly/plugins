@@ -3,10 +3,45 @@ import { basename } from "node:path"
 import { takeCheckpoint, saveCheckpoint } from "./checkpoint.mjs"
 import { accountScope, connect, failure, toolWait, workspaceReleased } from "./acp.mjs"
 import { contentParts, messagesResponse, promptParts, hasPrefill, replayPrompt } from "./messages.mjs"
-import { untilAborted } from "./platform.mjs"
+import { untilAborted, runtimeHome } from "./platform.mjs"
 import { promptTimeout, sessionSettings } from "./session.mjs"
 import { sessionMeter } from "./usage.mjs"
-import { captureReply, digest, history, withoutCacheHint } from "./history.mjs"
+import { canonical, captureReply, digest, history, normalizeToolInput, withoutCacheHint } from "./history.mjs"
+
+// Validate arguments against strict client schemas (additionalProperties: false
+// or missing required keys) so Droid self-corrects inside the same ACP turn
+// instead of sending invalid parameters like Bash.riskLevel to the client.
+function validateToolInput(spec, input) {
+  const schema = spec?.inputSchema
+  if (!schema || typeof schema !== "object") return undefined
+  const props = schema.properties && typeof schema.properties === "object" ? schema.properties : {}
+  const problems = []
+  if (Array.isArray(schema.required)) {
+    const missing = schema.required.filter(k => typeof k === "string" && (!Object.hasOwn(input, k) || input[k] === undefined))
+    if (missing.length) problems.push("missing required parameter(s): " + missing.join(", "))
+  }
+  if (schema.additionalProperties === false && !schema.patternProperties) {
+    const extra = Object.keys(input).filter(k => !Object.hasOwn(props, k))
+    if (extra.length) {
+      const allowed = Object.keys(props)
+      problems.push("unexpected parameter(s): " + extra.join(", ") +
+        (allowed.length ? " (allowed: " + allowed.join(", ") + ")" : " (no parameters allowed)"))
+    }
+  }
+  if (!problems.length) return undefined
+  return `Invalid arguments for ${spec.name}: ${problems.join("; ")}. Retry using only parameters declared by the tool schema.`
+}
+
+function compatibleBatchInputs(emittedCalls, receivedCalls, historyOpts) {
+  if (!Array.isArray(emittedCalls) || !emittedCalls.length) return true
+  const byId = new Map(receivedCalls.map(c => [c.id, c]))
+  return emittedCalls.every(emitted => {
+    const received = byId.get(emitted.id)
+    if (!received || received.name !== emitted.name) return false
+    return canonical(normalizeToolInput(emitted.name, emitted.input ?? {}, historyOpts)) ===
+      canonical(normalizeToolInput(received.name, received.input ?? {}, historyOpts))
+  })
+}
 
 // A result can share a user message with text, or arrive in a separate message.
 function continuation(messages) {
@@ -14,7 +49,8 @@ function continuation(messages) {
   const prior = prefill ? messages.slice(0, -1) : messages
   const end = prior.findLastIndex(m => m.role === "assistant") + 1
   const calls = messages[end - 1]?.content
-  const ids = new Set(Array.isArray(calls) ? calls.filter(b => b?.type === "tool_use").map(b => b.id) : [])
+  const receivedCalls = Array.isArray(calls) ? calls.filter(b => b?.type === "tool_use") : []
+  const ids = new Set(receivedCalls.map(b => b.id))
   const results = new Map()
   const companions = messages.slice(end).map(m => {
     if (m.role !== "user" || !Array.isArray(m.content)) return m
@@ -29,10 +65,14 @@ function continuation(messages) {
     return { ...m, content }
   })
   if (results.size && ids.size && results.size !== ids.size) throw failure(400, "Return a result for every tool_use in the batch.")
-  return { prefix: messages.slice(0, end), hasToolCalls: ids.size > 0, results, extra: promptParts(companions, prefill) }
+  return { prefix: messages.slice(0, end), hasToolCalls: ids.size > 0, receivedCalls, results, extra: promptParts(companions, prefill) }
 }
 
 const ttl = 120_000
+const maxSessions = () => {
+  const n = Number(process.env.FACTORY_DROID_MAX_SESSIONS)
+  return Number.isSafeInteger(n) && n >= 1 && n <= 64 ? n : 16
+}
 // Sessions own a process. Completed HTTP replies only retain bounded data.
 const suspended = new Map()
 const replies = new Map()
@@ -48,7 +88,7 @@ function take(map, key) {
 function retain(map, key, entry, limit, lifetime = ttl) {
   function evict(k) { take(map, k)?.turn?.close() }
   evict(key)
-  if (map.size >= limit) {
+  while (map.size >= limit) {
     const idle = map === suspended && [...map].find(([, item]) => !item.calls)
     evict(idle ? idle[0] : map.keys().next().value)
   }
@@ -58,7 +98,7 @@ function retain(map, key, entry, limit, lifetime = ttl) {
 }
 
 function nativeTurn(key, tools, restore) {
-  const queue = [], callers = new Set()
+  const queue = [], callers = new Set(), activeToolCalls = new Set(), schemaRetries = new Map()
   const settings = sessionSettings()
   let needsInstructions = !restore || tools.length > 0
   let wake, sessionId, images, closed, meter, canSteer, steering, resumable, selection
@@ -69,7 +109,20 @@ function nativeTurn(key, tools, restore) {
   }
   const rpc = connect({ key, tools, restore, onCall(uuid, { name, input }) {
     if (closed) throw closed
-    if (!tools.some(t => t.name === name) || !input || Array.isArray(input) || typeof input !== "object") throw failure(502, "Invalid Droid tool call.")
+    const spec = tools.find(t => t.name === name)
+    if (!spec || !input || Array.isArray(input) || typeof input !== "object") throw failure(502, "Invalid Droid tool call.")
+    const problem = validateToolInput(spec, input)
+    if (problem) {
+      const attempts = schemaRetries.get(name) ?? 0
+      if (attempts >= 3) {
+        const error = failure(502, problem)
+        close(error)
+        throw error
+      }
+      schemaRetries.set(name, attempts + 1)
+      return Promise.resolve({ content: [{ type: "text", text: problem }], isError: true })
+    }
+    schemaRetries.delete(name)
     return new Promise((resolve, reject) => {
       callers.add(reject)
       rpc.waitForTools(true)
@@ -81,10 +134,18 @@ function nativeTurn(key, tools, restore) {
     })
   }, onUpdate(update) {
     if (update.sessionUpdate === "config_option_update") return settings.update(update)
-    // The ACP failure can arrive before the relay's cancellation notification.
-    if (callers.size && update.sessionUpdate === "tool_call_update" && update.status === "failed" &&
-        rpc.qualifiedNames.includes(update.name) && /Request timed out/i.test(update.rawOutput?.text)) {
-      return close(failure(504, "Droid timed out waiting for a client tool."))
+    if (update.sessionUpdate === "tool_call" && update.toolCallId && rpc.bridgeNames.has(update.name)) {
+      activeToolCalls.add(update.toolCallId)
+      return
+    }
+    if (update.sessionUpdate === "tool_call_update") {
+      const matched = update.name ? rpc.bridgeNames.has(update.name) : activeToolCalls.has(update.toolCallId)
+      if (update.status === "completed" || update.status === "failed") activeToolCalls.delete(update.toolCallId)
+      // The ACP failure can arrive before the relay's cancellation notification.
+      const detail = update.rawOutput?.text ?? (Array.isArray(update.content) ? update.content.find(c => c.content?.type === "text")?.content.text : undefined)
+      if (callers.size && matched && update.status === "failed" && /Request timed out/i.test(detail)) {
+        return close(failure(504, "Droid timed out waiting for a client tool."))
+      }
     }
     if (update.content?.type !== "text") return
     const kind = { agent_message_chunk: "text", agent_thought_chunk: "thinking" }[update.sessionUpdate]
@@ -106,12 +167,13 @@ function nativeTurn(key, tools, restore) {
   }
   const turn = {
     close,
+    preserveSession(keep = true) { rpc.preserveSession(keep) },
     get alive() { return !closed && !rpc.ended },
     get canSteer() { return canSteer },
     // Settle the old process before the next prompt establishes a new
     // baseline. These counts belong to the reply even if resume fails.
     previousUsage() {
-      meter = sessionMeter(rpc.cwd, restore.id, restore.usage)
+      meter = sessionMeter(rpc.cwd, restore.id, restore.usage, rpc.home)
       return meter.read(undefined, { wait: false })
     },
     steer(prompt) {
@@ -130,20 +192,24 @@ function nativeTurn(key, tools, restore) {
       if (restore && !resumable) throw failure(502, "Droid cannot resume this session.")
       const session = await rpc.newSession()
       sessionId = session.sessionId
-      meter ??= sessionMeter(rpc.cwd, sessionId)
+      meter ??= sessionMeter(rpc.cwd, sessionId, undefined, rpc.home)
       selection = await settings.open(rpc, session)
     },
     checkpoint() {
-      if (resumable) return { id: sessionId, dir: basename(rpc.cwd), server: rpc.serverName, usage: meter.snapshot() }
+      if (!resumable) return
+      rpc.preserveSession(true)
+      return { id: sessionId, dir: basename(rpc.cwd), server: rpc.serverName, home: rpc.home, usage: meter.snapshot() }
     },
-    configure(model, effort) { return selection.configure(model, effort) },
-    prompt(parts, required) {
+    configure(model, effort, options) { return selection.configure(model, effort, options) },
+    prompt(parts, required, workDir) {
       checkImages(parts)
+      schemaRetries.clear()
       if (needsInstructions) {
         needsInstructions = false
         const names = new Set(tools.map(t => t.name))
         const instruction = tools.length
           ? "Use only the caller's MCP tools for actions, including file and shell operations. Droid's host tools are disabled. " +
+            (workDir ? "This process runs in an isolated relay directory; caller tools already run in workspace " + JSON.stringify(workDir) + " (do not prepend redundant cd commands in Bash). " : "") +
             (names.has("Bash") ? "Run shell commands with the client's Bash. " : "") +
             (names.has("TaskOutput") ? "For an existing background job, check TaskOutput before starting any more work on it. " : "") +
             (names.has("TaskCreate") && names.has("TaskUpdate") ? "Track tasks with the client's TaskCreate and TaskUpdate. " : "") +
@@ -192,14 +258,36 @@ function nativeTurn(key, tools, restore) {
   return turn
 }
 
+function budgetEffort(body) {
+  const type = body.thinking?.type
+  if (type !== "enabled" && type !== "adaptive") return undefined
+  const budget = Number(body.thinking?.budget_tokens)
+  if (!Number.isFinite(budget) || budget <= 0) return undefined
+  if (budget <= 4096) return "low"
+  if (budget <= 12000) return "medium"
+  if (budget <= 24000) return "high"
+  return "xhigh"
+}
+
+function decodeWorkDir(raw) {
+  if (typeof raw !== "string" || !raw.trim()) return undefined
+  try { return decodeURIComponent(raw.trim()) } catch { return raw.trim() }
+}
+
 function requestContext({ key, headers, body, prepared }) {
   // Droid sets the output limit itself. Neither this limit nor cache hints
   // change the ACP prompt or the identity of a pending tool result.
   const { messages, stream, tools, tool_choice, model, output_config, reasoning_effort, cache_control, max_tokens, ...config } = body
-  const effort = headers.get("x-magpie-effort") || output_config?.effort || reasoning_effort
+  const disabled = body.thinking?.type === "disabled"
+  const explicitEffort = disabled ? undefined : (headers.get("x-magpie-effort") || output_config?.effort || reasoning_effort)
+  const inferred = !disabled && !explicitEffort ? budgetEffort(body) : undefined
+  const effort = explicitEffort || inferred
+  const inferredEffort = !explicitEffort && !!inferred
   const selection = { model, effort }
   const rawSession = headers.get("x-magpie-session") || ""
   const session = /^magpie-[0-9a-f]{24}$/.test(rawSession) ? "" : rawSession
+  const rawWorkDir = headers.get("x-magpie-work-dir")
+  const workDir = decodeWorkDir(rawWorkDir)
   const catalog = [...prepared.tools].sort((a, b) => a.name.localeCompare(b.name))
   const owner = accountScope(key)
   // Only Claude Code's generated model identity can change during /model.
@@ -210,31 +298,34 @@ function requestContext({ key, headers, body, prepared }) {
   }) : value
   const instructions = Array.isArray(config.system) ? config.system.map(withoutCacheHint) : config.system
   const system = Array.isArray(instructions) ? instructions.map(b => b?.type === "text" ? { ...b, text: stripModel(b.text) } : b) : stripModel(instructions)
-  const scope = owner && digest([owner, session, headers.get("x-magpie-subagent"), headers.get("x-magpie-work-dir"), { ...config, system },
+  const scope = owner && digest([owner, session, headers.get("x-magpie-subagent"), rawWorkDir, { ...config, system },
     { ...output_config, effort: undefined }, catalog, prepared.required, tool_choice?.disable_parallel_tool_use])
-  const { prefix, hasToolCalls, results, extra } = continuation(messages)
+  const historyOpts = { schemas: new Map(prepared.tools.map(t => [t.name, t.inputSchema])), workDir }
+  const { prefix, hasToolCalls, receivedCalls, results, extra } = continuation(messages)
   const result = results.size > 0
   const toolScope = scope && digest([scope, selection, instructions])
-  const prefixHash = scope && prefix.length ? history(prefix) : undefined
+  const prefixHash = scope && prefix.length ? history(prefix, historyOpts) : undefined
   const previous = prefixHash ? digest([result ? toolScope : scope, prefixHash]) : undefined
   // The step that returned the last tool calls, when this request brings no result for them.
   const unanswered = prefixHash && !result ? digest([toolScope, prefixHash]) : undefined
-  const requestKey = scope && (result || session || headers.has("idempotency-key")) ? digest([toolScope, history(messages), headers.get("idempotency-key")]) : undefined
-  return { key, body, prepared, selection, session, scope, toolScope, identityLines, prefix, results, extra,
+  const requestKey = scope && (result || session || headers.has("idempotency-key")) ? digest([toolScope, history(messages, historyOpts), headers.get("idempotency-key")]) : undefined
+  return { key, home: runtimeHome(key), body, prepared, selection, inferredEffort, session, workDir, historyOpts, scope, toolScope, identityLines, prefix, receivedCalls, results, extra,
     previous, unanswered, requestKey, receiptKey: result && hasToolCalls && previous }
 }
 
-function planTurn({ selection, session, previous, unanswered, results, extra, requestKey, receiptKey }) {
+function planTurn({ home, historyOpts, selection, session, previous, unanswered, receivedCalls, results, extra, requestKey, receiptKey }) {
   const { model, effort } = selection
   const result = results.size > 0
   const match = suspended.get(previous)
   // A late result can still resume or replay this step after the process closes.
   if (unanswered) take(suspended, unanswered)?.turn.close()
-  const canAnswer = result && match?.calls && match.calls.every(c => results.has(c.tool.id)) && (!extra.length || match.turn.canSteer)
+  const batchMatches = !result || !match?.calls || compatibleBatchInputs(match.calls.map(c => c.tool), receivedCalls, historyOpts)
+  if (result && match?.calls && !batchMatches) take(suspended, previous)?.turn.close()
+  const canAnswer = result && match?.calls && batchMatches && match.calls.every(c => results.has(c.tool.id)) && (!extra.length || match.turn.canSteer)
   const receipt = receiptKey && delivered.get(receiptKey)
   // Older Droid versions replay accompanying instructions while the native callback
   // is still waiting. It may later accept the same batch without those instructions.
-  const replayWithLiveCalls = result && match?.turn.alive && !canAnswer
+  const replayWithLiveCalls = result && match?.turn.alive && batchMatches && !canAnswer && !match.turn.canSteer && extra.length > 0
   const batch = replayWithLiveCalls || receipt?.liveBatch ? digest(Object.fromEntries(results)) : undefined
   const retryFailure = receipt?.failed && receipt.requestKey === requestKey
   const finishLiveBatch = canAnswer && receipt?.liveBatch && receipt.liveBatch === batch
@@ -244,23 +335,46 @@ function planTurn({ selection, session, previous, unanswered, results, extra, re
   const canContinue = !result && session && extra.length && !match?.calls
   // A live MCP callback belongs to its process. A replacement process can
   // resume the saved conversation and submit the client's completed results.
-  const saved = (canContinue || result && (canAnswer || !match?.turn.alive)) && takeCheckpoint(previous)
+  const saved = (canContinue || result && (canAnswer || !match?.turn.alive)) &&
+    takeCheckpoint(previous, home, { holdLease: !match?.turn.alive })
+  const { releaseLease, ...restoreData } = saved || {}
   const prior = match?.selection ?? saved?.selection
   // Droid has no reset-to-default action for a live effort override.
   const canSelect = prior && (model !== "default" || prior.model === model) && (effort || !prior.effort)
+  const byId = new Map(receivedCalls.map(c => [c.id, c]))
+  const hasDigests = Array.isArray(saved?.pendingDigests)
   const savedResults = result && Array.isArray(saved?.pending) && saved.pending.length === results.size &&
-    saved.pending.every(id => results.has(id))
+    (!hasDigests || saved.pendingDigests.length === saved.pending.length) &&
+    saved.pending.every((id, i) => {
+      if (!results.has(id)) return false
+      if (!hasDigests) return true
+      const received = byId.get(id)
+      return !!received && digest([received.id, received.name, normalizeToolInput(received.name, received.input ?? {}, historyOpts)]) === saved.pendingDigests[i]
+    })
   const reuse = match?.turn.alive && (canAnswer || canContinue && canSelect)
-  return { reuse, match, prior, restore: canSelect && (!result || savedResults) ? saved : undefined,
+  const restore = !reuse && saved && canSelect && (!result || savedResults) ? restoreData : undefined
+  if (!restore) releaseLease?.()
+  return { reuse, match, prior, restore, releaseLease: restore ? releaseLease : undefined,
     liveBatch: replayWithLiveCalls ? batch : undefined }
 }
 
+function lateToolPrompt(messages, prefixLength) {
+  const prev = messages[prefixLength - 1]
+  const calls = Array.isArray(prev?.content) ? prev.content.filter(b => b?.type === "tool_use") : []
+  const tail = calls.length ? [{ role: "assistant", content: calls }, ...messages.slice(prefixLength)] : messages.slice(prefixLength)
+  return [{ type: "text", text: "The client already executed these tool calls. Continue from the following results.\n" },
+    ...promptParts(tail)]
+}
+
 async function startTurn(context, plan, active, signal) {
-  const { key, body, prepared, previous, selection, results, extra, prefix, identityLines } = context
+  const { key, body, prepared, previous, selection, inferredEffort, results, extra, prefix, identityLines, workDir } = context
   const { model, effort } = selection
   const { reuse, match, prior, restore } = plan
   signal.throwIfAborted()
-  if (reuse) active.turn = take(suspended, previous).turn
+  if (reuse) {
+    active.turn = take(suspended, previous).turn
+    active.turn.preserveSession(false)
+  }
   if (reuse && results.size) {
     if (extra.length) active.turn.steer(extra)
     for (const call of match.calls) call.deliver(results.get(call.tool.id))
@@ -268,25 +382,35 @@ async function startTurn(context, plan, active, signal) {
     return
   }
   let continued = !!reuse
+  let configured = false
   if (!active.turn && restore) {
+    let opened = false
     try {
       await untilAborted(workspaceReleased(restore.dir), signal)
       signal.throwIfAborted()
       active.turn = nativeTurn(key, prepared.tools, restore)
       active.previousUsage = await active.turn.previousUsage()
       await active.turn.open()
+      opened = true
+      await active.turn.configure(model, effort, { inferred: inferredEffort })
       continued = true
-    } catch {
+      configured = true
+    } catch (error) {
       active.turn?.close()
       active.turn = undefined
       signal.throwIfAborted()
+      if ([401, 403, 429, 503].includes(error?.status)) {
+        saveCheckpoint(previous, restore)
+        throw error
+      }
+      if (opened && error?.status === 400) throw error
     }
   }
   if (!active.turn) {
     active.turn = nativeTurn(key, prepared.tools)
     await active.turn.open()
   }
-  await active.turn.configure(model, effort)
+  if (!configured) await active.turn.configure(model, effort, { inferred: inferredEffort })
   signal.throwIfAborted()
   if (continued && model !== prior?.model && identityLines.length) {
     extra.unshift({ type: "text", text: "\nSystem instructions:\n" + identityLines.join("\n") })
@@ -294,18 +418,17 @@ async function startTurn(context, plan, active, signal) {
   let prompt = continued ? extra : replayPrompt(body, prepared)
   if (continued && results.size) {
     // A resumed MCP server has no callback from the previous process.
-    prompt = [{ type: "text", text: "The client already executed these tool calls. Continue from the following results.\n" },
-      ...promptParts(body.messages.slice(prefix.length - 1))]
+    prompt = lateToolPrompt(body.messages, prefix.length)
   }
-  active.turn.prompt(prompt, prepared.required)
+  active.turn.prompt(prompt, prepared.required, workDir)
   active.submitted = !!context.receiptKey
 }
 
 async function readStep(context, active, id, signal, chunk) {
-  const { body, prepared, selection, scope, session, toolScope, requestKey } = context
+  const { body, prepared, selection, scope, session, toolScope, historyOpts, requestKey } = context
   const { turn } = active
   const keepHistory = scope && (session || prepared.tools.length)
-  const reply = captureReply(keepHistory ? body.messages : undefined)
+  const reply = captureReply(keepHistory ? body.messages : undefined, historyOpts)
   const event = await turn.read((type, text) => {
     if (!text || (type === "thinking" && body.thinking?.type === "disabled")) return
     if (!signal.aborted) chunk(type, text)
@@ -319,9 +442,10 @@ async function readStep(context, active, id, signal, chunk) {
   const answer = { reason: event.reason, tools: calls?.map(c => c.tool), usage: event.usage }
   if (scope && (calls || (session && event.reason === "end_turn"))) {
     const next = digest([calls ? toolScope : scope, reply.history(answer.tools)])
-    retain(suspended, next, { turn, calls, selection }, 8, calls ? toolWait(calls) : ttl)
+    retain(suspended, next, { turn, calls, selection }, maxSessions(), calls ? toolWait(calls) : ttl)
     const data = turn.checkpoint()
-    if (data) saveCheckpoint(next, { ...data, selection, pending: calls?.map(c => c.tool.id) })
+    const pendingDigests = calls?.map(c => digest([c.tool.id, c.tool.name, normalizeToolInput(c.tool.name, c.tool.input ?? {}, historyOpts)]))
+    if (data) saveCheckpoint(next, { ...data, selection, pending: calls?.map(c => c.tool.id), pendingDigests })
   } else turn.close()
   if (requestKey) {
     const blocks = reply.retryBlocks(answer.tools)
@@ -375,11 +499,12 @@ export async function runMessages(request) {
     if (finished) return
     finished = true
     clearTimeout(timer)
+    plan.releaseLease?.()
     signal?.removeEventListener("abort", disconnect)
     if (running.get(requestKey) === active) running.delete(requestKey)
     if (receiptKey && running.get(receiptKey) === active) {
       running.delete(receiptKey)
-      if (active.submitted) retain(delivered, receiptKey, { requestKey, failed: !!error, liveBatch }, 64, liveBatch ? toolWait : ttl)
+      if (active.submitted) retain(delivered, receiptKey, { requestKey, failed: !!error, liveBatch }, 64, liveBatch ? toolWait(plan.match?.calls ?? []) : ttl)
     }
     finish(error)
   }

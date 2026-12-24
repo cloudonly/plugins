@@ -54,7 +54,7 @@ async function drawing(key, signal, prompt, refs) {
     } })
   const saved = [...(update.rawOutput?.text ?? "").matchAll(/^Saved to:[ \t]+(.+)$/gm)].at(-1)?.[1]?.trim()
   if (!saved) throw failure(502, "Droid returned no generated image.")
-  const dir = await realpath(join(factoryHome(), ".factory", "generated-images"))
+  const dir = await realpath(join(update.home ?? factoryHome(), ".factory", "generated-images"))
   const original = await lstat(saved)
   const resolved = await realpath(saved)
   if (!original.isFile() || dirname(resolved) !== dir) throw failure(502, "Droid returned an unexpected image path.")
