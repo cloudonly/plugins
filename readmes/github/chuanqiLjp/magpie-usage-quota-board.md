@@ -1,4 +1,4 @@
-# 用量与额度看板 · Usage & Quota board
+# 用量额度汇总 · Usage & Quota summary
 
 一个 [Magpie](https://usemagpie.ai) 本地页面插件：在 Magpie 窗口的侧边栏加一个标签页，一次看清**所有供应商、所有账号**的用量与剩余额度。
 
@@ -30,7 +30,7 @@
 magpie plugin add github:chuanqiLjp/magpie-usage-quota-board
 ```
 
-装好后重启 Magpie 窗口，侧边栏「插件」分组里会出现 **用量与额度看板**。
+装好后重启 Magpie 窗口，侧边栏「插件」分组里会出现 **用量额度汇总**。
 
 ### 更新
 
@@ -76,6 +76,8 @@ magpie plugin add .
 | CodeArts（`codearts`） | `总积分`（已含基础+赠送，不叠加） |
 | MiniMax Code（`minimax-code`） | `Credits` |
 | QwenWork（`qwenwork`） | 从 `balance` 文字解析：总量 = monthly + long-term，已用 = 总量 − 剩余 |
+| 百度搭子 DuMate（`dumate`） | `Points`（没有 `amount`，已用 = 总量 × 使用百分比） |
+| AutoClaw 国内 (Zhipu)（`autoclaw-cn`） | `积分余额`（总量 = balance + spent，已用 = spent）；该窗口缺失时回退 `本轮消耗` |
 
 新增供应商的做法见 [AGENTS.md](AGENTS.md) 第 5 节。
 
@@ -96,7 +98,7 @@ magpie plugin add .
 
 默认监听 `127.0.0.1:3499`，可在插件选项里改 `port`。
 
-启动前会探测端口：已是本插件（例如残留实例）则直接复用；被别的程序占用会给出明确提示而不是崩溃。
+启动时会探测端口：发现是本插件的残留实例，会等它退出后接管（最多 10 秒），不会把服务交给那个进程；被别的程序占用会给出明确提示而不是崩溃。
 
 ---
 

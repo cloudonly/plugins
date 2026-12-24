@@ -8,13 +8,13 @@
 [![Windows](https://img.shields.io/badge/platform-Windows-0078d4)](https://github.com/polang233/claude-desktop-zh#%E5%AE%89%E8%A3%85)
 [![代码 MIT](https://img.shields.io/badge/code-MIT-blue)](https://github.com/polang233/claude-desktop-zh/blob/main/LICENSE)
 
-在喜鹊（magpie）里为 Claude Desktop 的第三方 Gateway 模式启用简体或繁体中文。主窗口和「配置第三方推理」窗口都使用 Claude 官方译文；缺少译文或占位符不匹配的条目沿用英文。继续从原入口启动，使用原来的设置、会话和历史。
+在喜鹊（magpie）里为 Claude Desktop 第三方模式启用简体或繁体中文。主窗口和推理设置窗口优先使用本地兼容词库，资源不足时可使用随包的 javaht 词库。缺少译文或占位符不匹配的条目沿用英文。
 
 **npm 包：[`magpie-claude-zh`](https://www.npmjs.com/package/magpie-claude-zh)** · [最新发布](https://github.com/polang233/claude-desktop-zh/releases/latest) · [全部版本](https://github.com/polang233/claude-desktop-zh/releases) · [反馈问题](https://github.com/polang233/claude-desktop-zh/issues)
 
 ## 安装
 
-准备好 Windows、magpie 和 Node.js 22 或以上版本，Claude 已配置为第三方 Gateway 模式。
+准备好 Windows、magpie 和 Node.js 22 或以上版本。Claude 需已配置第三方推理服务。启动时加载支持 Gateway、Claude API、Bedrock、Mantle、Vertex AI、Foundry、Claude Platform on AWS 和 Claude Models on Google Cloud 的配置识别。
 
 1. 在 magpie 的插件页按 npm 包名 **`magpie-claude-zh`** 添加。也可在「发现 → 非官方插件 · GitHub」中搜索 **claude-desktop-zh**。
 2. 保持插件启用，使用默认简体中文和「启动时自动中文」选项。
@@ -28,6 +28,10 @@
 
 在插件页选择语言和汉化方式。Windows 商店版使用默认的「启动时加载」；保持喜鹊运行，主窗口启动或第三方推理设置窗口打开后会自动加载中文。加载时会短暂出现调试窗口和文件选择框，完成后自动收起。插件页显示加载进度和结果。
 
+运行时加载不可用时，可选择「内置补丁（需管理员）」。通过「文件 → 退出」完全关闭 Claude 后，点击「应用中文补丁」并确认 UAC。插件会执行随包固定并校验的上游补丁，写入中文资源与恢复备份；完成后 Claude 自动打开。需要还原时点击「恢复原样」。
+
+内置补丁会修改 Claude 程序文件，可能使程序签名失效；官网 MSIX 安装可能要求接管程序目录的写入权限，恢复补丁不会自动还原目录权限。微软商店版不支持这种方式。详见[内置补丁说明](docs/third-party-patch.md)。
+
 ![喜鹊中的 Claude 中文插件设置页](https://raw.githubusercontent.com/polang233/claude-desktop-zh/main/docs/images/magpie-plugin-settings.png)
 
 ![Claude 的语言选择窗口，已选中简体中文](https://raw.githubusercontent.com/polang233/claude-desktop-zh/main/docs/images/claude-language-choice.png)
@@ -39,7 +43,13 @@
 ## 插件会改动什么
 
 - **启动时加载（默认，支持商店版）**：语言包缓存在本机，加载到当前窗口内存里，应用安装文件保持原样。首次准备会等待 Claude 正常退出，备份开发者设置并开启自动加载需要的 DevTools 选项。
-- **原位应用（兼容的可写 Windows 解包版）**：正常退出 Claude 并确认后，插件备份原文件，修改前端的语言加载与选择代码，写入中文语言资源。可在插件页恢复原始资源。商店版的受保护安装目录不支持此方式。
+- **写入安装资源（兼容且可写的 Windows 解包版）**。正常退出 Claude 后，手动点击「写入所选语言」并确认。插件会备份原文件，修改前端语言加载与选择代码，并写入中文资源。可在插件页恢复原始资源。受保护的 MSIX 安装请使用启动时加载。
+- **内置补丁（需管理员）**：执行随包固定、校验哈希的 javaht Windows 补丁，直接改写兼容安装并保留 `.zh-cn-backups`。应用和恢复都需要完全退出 Claude 并确认 UAC；可能使程序签名失效，恢复不会自动还原被修改的目录权限。
+
+## 其他喜鹊语言插件
+
+- [Kiro 中文](https://github.com/polang233/kiro-zh) 支持预览和切换简体中文、繁體中文、日语和韩语。在喜鹊中添加 `github:polang233/kiro-zh`。
+- [Antigravity 中文](https://github.com/polang233/antigravity-zh) 可以检查、应用和还原社区汉化包。
 
 ## 说明
 
@@ -49,6 +59,7 @@ Claude 更新后，插件会自动检查并重建语言包。准备进度和失�
 
 - [安装步骤](https://github.com/polang233/claude-desktop-zh/blob/main/docs/first-install.md)
 - [插件设置与常见问题](https://github.com/polang233/claude-desktop-zh/blob/main/docs/magpie.md)
+- [内置补丁说明](https://github.com/polang233/claude-desktop-zh/blob/main/docs/third-party-patch.md)
 - [macOS 手动运行时说明](https://github.com/polang233/claude-desktop-zh/blob/main/docs/macos.md)
 - [开发与验证](https://github.com/polang233/claude-desktop-zh/blob/main/docs/README.md)
 

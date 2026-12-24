@@ -1,36 +1,100 @@
 # 价格 (Magpie Models Price)
 
-一个 Magpie 页面插件，基于 [models.dev](https://models.dev) 官方公价数据库与 Magpie 本地账单/用量系统（`usage.jsonl`），按模型自动聚合展示所有渠道价格，支持官方公价匹配、自定义设价、已启用筛选、多维排序与真实 API 花费口径切换。
+一个 **页面插件**（`magpie.page`）的 Magpie 模型价格与用量面板：读取 [models.dev](https://models.dev) 公价与 Magpie 本地账单/用量（`usage.jsonl`），按模型聚合展示所有渠道价格、上下文用量与真实 API 花费。页面不注册任何供应商（provider），但自带一个宿主部分（`index.js`），由它把页面保存的价格自动写进 Magpie。
 
 ![价格界面](docs/images/screenshot.png)
 
+## 页面 + 宿主，而不是纯页面
+
+Magpie 的页面跑在沙盒里（`connect-src 'none'`）：页面只能 `magpie.read` 读用量、`magpie.options` 保存自己的选项，**写不了** `settings.json`。所以本插件由两部分组成：
+
+| 部分 | 文件 | 做什么 |
+| --- | --- | --- |
+| 页面 | `page/index.html` + `page/app.js` | 展示与编辑；保存写入插件 options（`plugins.json`） |
+| 宿主 | `index.js` | 轮询插件 options，把页面保存的价格写进 `settings.json`；重建页面模型清单；写状态文件 |
+
+宿主是**可选**的：`internal/plugin/page.go` 里 `Service` 与 `hosted` 都只看 `main` / `exports` 是否存在，`internal/gui/pluginpage.go` 在你**打开这个页面时**才拉起宿主（`pageHost` → `plugin.Warm`）。所以打开页面、改价、保存，几秒内就会落盘，不需要记任何命令。
+
+插件仍然**不是供应商**：宿主导出的 `config()` 是空实现，Magpie 不会为它列出供应商、模型或中间件；插件列表里只有「页面」徽章。
+
+## 安装与使用
+
+```bash
+magpie plugin add magpie-models-price
+```
+
+装完直接打开顶栏「价格」页即可：
+
+1. 首次打开时宿主在后台生成模型清单（`page/models-data.js`），页面会重试加载并在生成后自动重绘；
+2. 改价保存后，宿主在 2 秒内把改动写进 `settings.json`，并把「真实回读结果」写进 `page/price-status.js`；
+3. 页面读回该状态，告诉你价格是否真的生效——不是「已保存」这种一厢情愿的提示。
+
+## 调用次数口径（和 Magpie 用量页对得上）
+
+「历史调用总数」和每张卡片的调用次数现在是**同一个和**。以前不是，原因有两个，都已修：
+
+1. **本插件自己剔过请求。** `matcher.getUsageData` 曾用「探针/测试请求」规则丢掉非 200、0 Token、curl/magpie 探针，而 Magpie 的账本（`internal/usage/usage.go` 的 `Totals.count`）**每个请求算一次**：失败的算（另计入 `Errors`）、agent 取消的算（另计入 `Canceled`），只有失败后被转交重试的那一次（`HandedOn`）不算。两套规则下同一个词是两个数字。现在本插件按 Magpie 的规则计数。
+2. **页面曾按 `usage:day` 求和。** 那个 read 为了画卡片，每个 agent 只列前 12 个模型（`DayModels = 12`），超出的只进 agent 合计、不进明细。于是卡片求和永远小于它旁边的总数。现在宿主把整份调用日志聚合成 `page/usage-data.js`，页面读它；`usage:day` 只在拿不到该文件时兜底。
+
+**没有可用模型名的调用**（`model` 为空、`auto`、路由组、工具名）仍然计入总数，落在 `__unattributed__` 桶里，统计卡副标题会写明「其中 N 次未标模型名」。这类调用本来就没有卡片可归，丢掉它们才是错的 —— 那正是两个数字对不上的另一半原因。
+
+`page/usage-data.js` 与 `page/models-data.js` 一样是**本机运行时产物**：gitignore、不进 npm 包、CI 会拦。
+
+## 宿主不拖慢 Magpie
+
+Magpie 把**所有插件跑在一个共享线程上**，而且会在加载时 `await` 每个插件的函数。所以「宿主做了多少事」直接等于「其他插件被卡多久」，而在插件函数里做构建等于把这段等待压到每一次加载上。
+
+### 构建不在这个线程上
+
+`index.js` 只做三件便宜事：应用页面保存、写状态文件、往 worker 投一次构建请求。catalog scan（本机 ~0.4 s）与日志折叠都跑在 `page-worker.js` 里 —— 一个 `worker_threads` 线程，`workerData` 带包目录与页面目录，回一条 `{ models, usage }` 就结束。
+
+`matcher.scanAll()` 自己也不再读调用日志：它接受一个可选的累加器，不传就不带任何用量字段。页面需要每个渠道的调用数时读 `usage-data.js`（宿主写的快照，含 `channelUsage`）。
+
+模型清单里那些「只在调用日志里出现过、供应商没声明」的模型，也不再多读一遍日志：折叠时顺手收集成 `observedModels`（provider/model → 模型名），重建直接消费这份 map。worker 现在先折叠 usage 再建清单，所以一次重建既不会重复解析 72 MB 日志，也不会把 RSS 顶到半 GB。
+
+实测（本机）：插件函数 **0–1 ms 返回**，输入刚变过时的一轮 **4–5 ms**。
+
+### 不再按时间重建
+
+`models-data.js` 只要比它依赖的输入（`providers-state.json` / `providers.json` / `settings.json` / catalog 缓存 / `page-data.js` / `matcher.js` / `package.json`）新，就是最新的。这里曾经还有一条「超过 5 分钟就重建」，于是文件明明正确，也每五分钟无条件做一次 0.9 s 的 catalog scan。规则已删。
+
+### 只读新增的字节
+
+`matcher.readUsageTail` 记住上次读到的字节偏移，只折叠之后追加的行；日志被轮转或替换（inode 变了或文件变小）才从头再来。半行会留到下次补齐。首次折叠整份日志（本机 68 MB / 15 万行约 0.4–0.5 s）只发生一次，而且在 worker 线程上。
+
+### CI 守卫
+
+第 20、21 组测试盯着这些事，全部做过反向验证：
+
+- 插件函数必须 < 100 ms 返回；
+- 构建在宿主进程里发生的次数必须为 **0**（在父进程里包住 `page-data` 的两个写函数计数 —— worker 里是另一份模块实例，计数不会串）；
+- 输入刚变过时的一轮必须 < 100 ms；
+- 清单比输入新时，即使已经放了半小时也不能重建，`mtime` 必须原样；
+- 重建时模型名必须来自 `observedModels` 折叠结果：把日志删掉后，只在日志里出现过的模型仍须在清单里（旧实现会丢），反之若无折叠结果则必然找不到。
+
+最后两条不是摆设：把 5 分钟规则加回去，测试变红；把构建改回宿主线程，测试报「实际 2 次」。
+
+## 只写你改过的价格
+
+页面保存带一个 `applyToken` 和一份 `priceChanges`。宿主只应用 `priceChanges` 里列出的键；**没有 `priceChanges` 的保存，视为没有价格改动**，不会回退写入整张价格表（`index.js` 的校验逻辑与自测均有断言守着）。
+
 ## 功能特性
 
-- **按模型聚合展示**：同一原生模型（如 `gemini-3.8-flash`）自动归并为一张卡片，直观呈现所支持的所有供应商重叠图标与渠道列表。
-- **真实用量与 Token 统计**：Magpie 窗口内通过宿主 `usage:day`（全量历史）与 `usage:summary`（today/7d/30d）读取，独立 Web UI 直连本地 `/api/usage`；总调用次数、Token 消耗与模型用量徽标在打开、聚焦和每 30 秒自动刷新，不再停在构建时的静态快照。
-- **已启用筛选**：一键过滤出当前已启用的活跃模型与渠道，停用渠道一目了然。
-- **渠道类型筛选（付费 API / 账号登录）**：按 providers-state 的 `billingKind=payg` 与 `key.set` 判定「付费 API」，其余 plan/subscription 归为账号登录；筛选作用到组内渠道，不再让订阅渠道混进 API 结果。
-- **多维度排序**：智能排序（在用的优先：已启用且有调用 → 有调用 → 已启用 → 有价 → 其他）、按调用次数、按 Token 消耗、按价格（由低到高 / 由高到低）、按渠道数量、按名称（A-Z）。价格排序一律用闲时基础价，不会因为当前是高峰时段而跳动。
-- **模型后缀智能归类**：同一渠道里的 `-max` / `-auto` / `-official` / `-highspeed` / 日期快照（`-0731`、`-261017`）/ `-antidowngrade` 等变体会归到同一族合成一张卡，条件是「去掉后缀后的基础模型在同渠道确实存在且价格一致」——`qwen4` 与 `qwen4-max` 这种同名不同价的两份价目不会被误并。组的用量按同族所有变体累加，不再只取一个键。
-- **分时峰谷计价（模型级设置）**：models.dev 列的就是原价（闲时价），高峰价 = 原价 × 该模型设置的倍率。**官方价目表里真正分时定价的是 DeepSeek 系模型**——DeepSeek 官方、Command Code、Ollama Cloud，以及阿里百炼 / 火山方舟 / 腾讯 TokenHub 等转售的 DeepSeek，默认工作日 09:00-12:00 与 14:00-18:00（Ollama Cloud 例外，为 12:00-18:00 UTC），倍率 ×2；其他模型全天同价，但也可以在弹窗里单独开启并自定义时段与倍率。每个模型的峰谷配置（启用、倍率、时段）都在「修改定价」弹窗内编辑，首页不再有峰谷卡片。保存时会写入插件 options 的 `modelPeaks`，并汇总同步到 Magpie `providers.json` 的渠道 `rateWindows`（Magpie 只支持渠道级时段，同一渠道的模型需配置一致；冲突时保持原样并报告）。
-- **口径提醒（填的是峰价还是谷价）**：编辑弹窗顶部有常驻横幅，输入框标签后面有「闲时价 / 高峰价 / 全天同价」角标，随「上面填的是」分段控件实时切换。填高峰价时横幅会把「保存时 ÷2 换成闲时价、高峰时段 Magpie 再 ×2」讲清楚——填错口径不会报错，只会让 Magpie 按半价或双倍计费，事后极难发现。峰谷卡片底部另外提示「当前哪些渠道真的按小时计费」，一个都没有时直接说明开关只影响本页价签。
-- **保存后自查价格是否生效**：保存后页面会调 `GET /api/verify`，把插件里的自定义价与 `settings.json` 的 `modelPrices` 逐键逐字段比对，提示里给出「已核对 N 条全部一致」或「⚠️ 未生效：某键在 Magpie 计费表里是 $x/$y」。
-- **历史用量的金额会跟着变**：`usage.jsonl` 与 `~/.cache/magpie/calls-v15` 只存 Token，不存金额；Magpie 每次读用量都按当前 `modelPrices`（及高峰倍率）现算。所以改价后历史账单金额立即按新价重算，没有「历史数据需要单独刷新」这回事。
-- **峰谷按模型设置**：每个模型在定价弹窗里有独立的「该模型参与峰谷分时计价」开关、倍率输入（0.001–1000）、最多 8 条时段（星期 / 起止，结束早于开始表示跨零点，本机时钟）。默认按官方价目表：DeepSeek 系开启 ×2，其他模型关闭；模型卡片标题旁的「峰谷 ×倍率」角标可快速开关。配置存进插件 options 的 `modelPeaks`（`{"deepseek-v4-pro": {enabled, rate, windows}}`）。写进 `settings.json` 的始终是闲时价，高峰时段由 Magpie 按渠道 `rateWindows` 的倍率计费。
-- **账单统计口径切换**：
-  - **只记录真实 API 花费**：包月、订阅与免费额度渠道（如 Trae, WorkBuddy, Antigravity）免计费（$0.00），精准记录掏现金的 API 支出；切换后 ≤60 秒落盘，**历史用量会一起按 $0 重算**（Magpie 不存每行成本，按当前价计费）；
-  - **显示所有渠道等值公价**：将所有模型消耗按市场公价换算等值市值，清晰掌握各渠道抵扣价值。
-- **公价自动匹配**：自动比对识别未定价模型，提供原厂官方公价参考并支持一键全量应用。
-- **灵活自定义定价**：
-  - 支持指定特定渠道独立调价（如 `antigravity/claude-sonnet-4-6`）；
-  - 支持全网通配调价（如 `*/claude-sonnet-4-6`）。
-- **原子写入与账单联动**：设定以临时文件 + rename 原子写入 `settings.json`，只合并 `modelPrices` 键，不覆盖其他设置，也不会让 Magpie 读到半截文件；用量看板、会话统计与托盘花费在同一份价格上重算（最迟约 60 秒落盘）。
-- **幂等同步**：只有价格真的变化时才写 `settings.json`（键序无关比较），未变化时既不重写也不重扫全量 catalog；插件加载、每次 `config()` 与 60 秒定时器都不再让宿主阻塞或反复改写 Magpie 自己的文件；宿主没给出有效 `mode` 时按「什么都不改」处理，绝不回落到某个默认模式覆盖用户已选口径。
-- **流式响应式布局**：完美适配窄屏与侧边栏极窄窗口，控件与内容流式自适应排版。
+- **按模型聚合展示**：同一原生模型（如 `gemini-3.8-flash`）自动归并为一张卡片，展示所有供应商渠道与重叠图标。
+- **真实用量与 Token 统计**：页面同时读两个来源 —— 宿主写的网关快照 `page/usage-data.js`（有渠道明细、不截断模型），与宿主 `usage:day from:"all"`（全量口径，含**应用上报**：不经过 magpie 的本地 agent 会话）。总数取全量，模型明细用快照 + 应用上报补全；打开、聚焦与每 30 秒自动刷新。网关口径与 Magpie 用量页一致：`usage.jsonl` 每行算一次请求（换渠道重试的那次不计，失败与取消计入），**Token 含缓存读写**；瓦片副行会标出其中「应用上报」的 Token。
+- **已启用筛选**：一键过滤当前已启用的活跃模型与渠道。
+- **渠道类型筛选**：按 `billingKind=payg` 与 `key.set` 区分「付费 API」和「账号登录」。
+- **多维度排序**：智能排序（在用优先，同档按 Token 降序）、调用次数、Token 消耗、价格高低、渠道数、名称。
+- **模型后缀智能归类**：`-max` / `-auto` / `-official` / `-highspeed` / 日期快照 / `-antidowngrade` 等变体归为一族；`qwen4` 与 `qwen4-max` 这种同名不同价不会被误并。
+- **分时峰谷计价（模型级设置）**：官方价目里真正分时的是 DeepSeek 系模型，默认工作日 09:00-12:00 / 14:00-18:00（Ollama Cloud 为 20:00-24:00 与 00:00-02:00）×2；其他模型全天同价，可在弹窗单独开启并自定义时段与倍率。保存时写入 Magpie `providers.json` 的 `rateWindows`，**每条窗口都带 `models` 作用域**（只列该渠道里参与峰谷的模型）：Magpie 设置页因此显示具体模型而不是「全部模型」，同渠道其他模型保持平价；关掉某族后其模型会从窗口移除，全部关掉则删除该渠道的 `rateWindows`。
+- **口径提醒**：编辑弹窗顶部常驻横幅与「闲时价 / 高峰价」角标，填高峰价时明确展示 ÷倍率换算；写进 `settings.json` 的始终是闲时价，高峰由 Magpie 的 rateWindows 计费。
+- **账单统计口径切换**：只记录真实 API 花费（订阅/免费渠道 $0）或显示所有渠道等值公价；历史用量按当前 `modelPrices` 重算。
+- **公价自动匹配**：自动比对未定价模型，支持一键填入全部公价。
+- **自定义定价**：支持单渠道定价（`antigravity/claude-sonnet-4-6`）与全网通配（`*/claude-sonnet-4-6`）。
+- **原子写入**：写 `settings.json` 时用临时文件 + rename，只合并 `modelPrices`，不覆盖其他设置。
+- **只写你改过的键**：页面保存只应用本次改动的价格，不动你在 Magpie 自己编辑器里设的价格，也不给你没有的 provider 添加价格。
 
-## 配置目录与本地服务
-
-插件读写的就是 Magpie 自己那份配置，口径与宿主 `internal/appdir` 一致：
+## 配置目录
 
 | 用途 | 位置 |
 | --- | --- |
@@ -38,37 +102,54 @@
 | models.dev 缓存 | `$XDG_CACHE_HOME/magpie/`，未设置时 `~/.cache/magpie/` |
 | 主目录 | `HOME`；Windows 上为 `USERPROFILE` |
 
-`XDG_*` 只有写成绝对路径才生效（与宿主的 `rooted()` 判断一致），相对值会被忽略并回落到主目录。首次运行时 `~/.config/magpie` 尚不存在也会自动创建。
+`XDG_*` 只有写成绝对路径才生效（与宿主 `internal/appdir` 的判断一致），相对值会被忽略并回落到主目录。首次运行时 `~/.config/magpie` 尚不存在也会自动创建。
 
-独立 Web UI（`node index.js ui`）默认只监听 `127.0.0.1:3456`，可用 `PORT` / `HOST` 覆盖。服务会改写 `settings.json` 与 `providers.json`，因此不绑局域网地址，CORS 也只回显 `localhost` / `127.0.0.1` 来源——外部网页无法通过跨域请求改写你的价格。
+宿主不监听任何端口（没有 `page.service`），只读写文件；只有 CLI 的 `ui` 子命令会起一个独立控制台，它先探测端口、只绑空闲端口（见下）。
+
+**读权限**：manifest 只声明 `usage:summary` / `usage:day`，不申请 `providers:list`；供应商名称与启用状态由宿主生成进 `page/models-data.js`。
+
+## 命令行工具（可选）
+
+宿主已经替你做了这些事，CLI 只是给脚本、CI 或无界面场景兜底：
+
+```bash
+magpie-models-price sync [--force]   # 生成页面数据（模型变化后手动刷新）
+magpie-models-price apply            # 应用页面保存的价格与峰谷（幂等）
+magpie-models-price watch            # 常驻：自动 apply + 刷新页面数据
+magpie-models-price doctor           # 显示实际路径和状态
+magpie-models-price list             # 列出未定价模型与建议公价
+magpie-models-price mode api-only    # 切换统计口径（仅 API 花费）
+magpie-models-price mode all         # 切换统计口径（全部等值公价）
+magpie-models-price match-public     # 把 models.dev 公价应用到全部未定价模型
+magpie-models-price set <model> <in,out,cache_read,cache_write>
+magpie-models-price reset <model>
+magpie-models-price ui [--port=N]    # 可选独立 Web 控制台（首选 127.0.0.1:3456，被占用自动顺延）
+```
+
+### 端口：先探测，只绑空闲端口
+
+`ui` 起的控制台**不会复用**任何已经有人在听的端口。首选端口（`--port=N`，否则 `PORT` 环境变量，默认 `3456`）被占用时，它按 `3456`、`3457`…… 逐个直接 `listen`，落到第一个真正绑上的端口，并把它打印出来：
+
+```
+[magpie-models-price] listening on 127.0.0.1:3459 (preferred 3456)
+✓ 独立控制台已就绪：http://127.0.0.1:3459（首选 3456 被占用，已顺延到 3459）
+```
+
+候选用完（默认 10 个）仍然没有空端口时，直接报错退出，不会静默失败。实际端口也可以问 `GET /__whoami`（等价于 `/health`）：
+
+```json
+{"ok":true,"app":"magpie-models-price","port":3459,"preferred":3456}
+```
+
+`app` 字段是给探测方核对身份用的：端口上答话的是不是本插件，一问便知，不必猜。
 
 ## 开发与测试
 
 ```bash
-node check.js      # 16 组自测，覆盖目录解析、首次写入、服务边界与页面 CSP 规范
+node check.js      # 22 组自测：目录解析、保存只写改动、清单与宿主、用量口径、宿主不阻塞、折叠复用、CLI、服务边界（含端口顺延）、页面 CSP
 ```
 
-CI 在 ubuntu / macOS / Windows 三平台 × Node 20/22/24 上跑同一套测试，并检查打包产物不含任何本地配置。
-## 命令行工具（可选）
-
-页面主要通过图形界面直接操作，同时也支持在终端作为轻量 CLI 脚本运行：
-
-```bash
-# 查看所有模型匹配与定价状态
-node index.js list
-
-# 切换统计口径为仅记录 API 真实花费
-node index.js mode api-only
-
-# 切换统计口径为显示所有渠道等值公价
-node index.js mode all
-
-# 一键将所有 models.dev 建议公价写入 Magpie
-node index.js sync
-
-# 预览拟同步的设价命令（不实际写入）
-node index.js sync --dry-run
-```
+CI 在 ubuntu / macOS / Windows 三平台 × Node 20/22/24 跑同一套测试，并检查打包产物不含任何本地配置。
 
 ## 许可证
 MIT License © zrtzrt

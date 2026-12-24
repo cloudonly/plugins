@@ -6,14 +6,16 @@
 
 **用法**
 
-1. 安装插件：`magpie plugin add /插件所在的绝对路径`，装好后在 Magpie 里打开它。插件启动后会在 `127.0.0.1:4319` 监听。
-2. 取 Hub 地址和 management key：打开 Magpie **设置 → 插件 → T3 Code Hub** 面板，第一次用时点“生成 key”，然后复制地址和 key。（也可以在终端运行 `bun run token`。）
-3. 在 T3 Code 中打开 **Settings → Providers → Usage providers → Add a CLIProxyAPI hub**，填入第 2 步的地址和 key。
+1. 安装插件：`magpie plugin add /插件所在的绝对路径`，装好后在 Magpie 里打开它。插件启动后会在 `127.0.0.1:4319` 监听，并**自动写入本机 T3 Code 配置**（`~/.t3/userdata/settings.json`，兼容 `$T3CODE_HOME`），T3 Code 会自动热加载，无需手动配置。
+2. 如需远程接入或手动配置：打开 Magpie **设置 → 插件 → T3 Code Hub** 面板（或运行 `bun run token`）复制地址与 key，在 T3 Code **Settings → Providers → Usage providers** 中选择：
+   - **`+ Add hub`（默认，原生进度条风格）**：Hub URL 填 `http://127.0.0.1:4319`，Management key 填面板里的 key。
+   - **`+ Add HTTP source`（通用 JSON 列表）**：Endpoint URL 填 `http://127.0.0.1:4319/v1/hub/quotas`，Bearer token 填同一个 key。
 
 **显示效果**
 
 - Claude Code、Codex 账号按 T3 原生方式显示：Session、Weekly 进度条。
-- Cursor、Qoder、WorkBuddy 等其他供应商，放在 Claude 组里单独一列 “Magpie”，每个账号一行 `Weekly · <供应商>`，显示用量最高的那个窗口。T3 只认 Claude、Codex 两类账号，`Weekly ·` 前缀是 T3 自己加的。
+- Cursor、Qoder、WorkBuddy 等其他供应商，放在 Claude 组里单独一列 “Magpie”。普通账号一行 `Weekly · <供应商>`，显示用量最高的窗口；Antigravity 这类同时有 5 小时 / 7 天额度的账号会按池分别显示，例如 `Weekly · Antigravity · <账号> · Gemini · 5 hours` 和 `... · Gemini · 7 days`。T3 只认 Claude、Codex 两类账号，`Weekly ·` 前缀是 T3 自己加的。
+- Claude 的 Weekly 还会在 “Magpie” 列多一条 `Weekly · Claude Code` 兜底：T3 按 `driver + email` 合并账号时可能整份覆盖 hub 的窗口，这条不参与合并的行保证周额度始终可见。
 - 在 Magpie 里显示为“中间件 + 请求 Hook + 面板”，不改动任何请求。
 
 **排查**：`bun run verify` 会按 T3 的请求顺序把 hub 跑一遍；完整文档从 [docs/index.md](docs/index.md) 开始（中文）。
@@ -60,9 +62,11 @@ Then install the package as a Magpie plugin:
 magpie plugin add /absolute/path/to/magpie-t3code-hub
 ```
 
-In T3 Code: **Settings → Providers → Usage providers → Add a CLIProxyAPI hub**,
-enter `http://127.0.0.1:4319` and the key shown in Magpie's **Settings → Plugins →
-T3 Code Hub** panel (or printed by `bun run token`).
+Local T3 Code (`~/.t3/userdata/settings.json`, or `$T3CODE_HOME/userdata/settings.json`) is **auto-configured on startup** (`kind: "cliproxy"`), so T3 Code picks up the hub via hot reload without manual setup.
+
+For remote T3 Code or manual setup (**Settings → Providers → Usage providers**):
+- **CLIProxyAPI hub (default, native progress-bar UI)**: click **+ Add hub**, enter `http://127.0.0.1:4319` and the management key from Magpie's **Settings → Plugins → T3 Code Hub** panel (or `bun run token`).
+- **HTTP source (generic JSON list)**: click **+ Add HTTP source**, enter `http://127.0.0.1:4319/v1/hub/quotas` and the same Bearer token.
 
 The full knowledge base starts at [docs/index.md](docs/index.md).
 
@@ -84,8 +88,10 @@ The full knowledge base starts at [docs/index.md](docs/index.md).
 
 ## Status
 
-Version `0.1.0`. Read [docs/index.md](docs/index.md) for limitations: T3 Code's
+Version `1.0.1`. Read [docs/index.md](docs/index.md) for limitations: T3 Code's
 CLIProxyAPI adapter only understands `codex` and `claude` accounts, so other
-Magpie providers ride on a separate "Magpie" account in the Claude group, one
-`Weekly · <provider>` row each. It has no email, so T3 never merges it with its
-own Claude sign-in (a merge keeps only the newer copy and would drop the rows).
+Magpie providers ride on a separate "Magpie" account in the Claude group. A
+provider with 5-hour and weekly pools (Antigravity) keeps both windows as
+separate rows; the rest keep their tightest window. The account has no email, so
+T3 never merges it with its own Claude sign-in (a merge keeps only the newer
+copy and would drop the rows).

@@ -1,261 +1,159 @@
-# magpie-hindsight
+# Hindsight Memory (magpie-hindsight)
 
-[English](#english) · [中文](#中文) · Apache-2.0
-
-<a id="english"></a>
-## English
-
-Automatic [Hindsight](https://github.com/vectorize-io/hindsight) memory for clients behind [Magpie](https://github.com/yetone/magpie), implemented as an **asynchronous gateway hook**.
-
-Before each new user turn, the plugin recalls related memories once and attaches the block to that user message. The block is replayed unchanged through the turn's tool loop, so the provider prompt cache keeps working. After a completed answer, it can retain the current user/assistant turn. **Capture is disabled by default.**
-
-```text
-Agent client ──► Magpie + magpie-hindsight ──► model provider
-                         │
-                         └──────────────► Hindsight HTTP API
-                                          recall / optional retain
-```
-
-### Why a gateway plugin?
-
-Hindsight's official **Agent Plugins and tool integrations** run inside a specific agent and expose operations such as `recall_memory` and `retain_memory` as **explicit tools** for that agent to call. This Magpie plugin works at a different layer: Magpie automatically recalls before inference, without adding tools or changing each client. Optional capture also happens at the gateway.
-
-Use one memory-injection path at a time. Hermes Agent and DeepSeek Harness already have native automatic Hindsight injection, so this plugin **skips them by default** even with an empty `agents` list — memory is never injected twice. Name them in `agents` to force-enable, or set an allow-list of agents that have no native integration.
-
-### Requirements
-
-- Magpie with asynchronous gateway hooks (`magpie.hooks`), v0.1.1273 or newer.
-- Bun 1.3.8 or newer; Magpie can manage its plugin runtime.
-- A Hindsight server exposing the `/v1/default/banks/{bank_id}/memories` API.
-- Node.js 22 or newer only if you want to run this repository's tests.
-
-### Install
-
-```sh
-magpie plugin add @magpie-community/gateway-hindsight
-magpie plugin list
-```
-
-For a source checkout:
-
-```sh
-magpie plugin add /path/to/magpie-hindsight
-```
-
-### Options
-
-```sh
-magpie plugin options @magpie-community/gateway-hindsight '{
-  "hindsight_api": "http://127.0.0.1:8888",
-  "bank": "hermes",
-  "recall_max_tokens": 1024,
-  "capture": false,
-  "agents": [],
-  "gatewayTimeoutMs": 5000
-}'
-```
-
-| Option | Default | Meaning |
-| --- | --- | --- |
-| `hindsight_api` | `http://127.0.0.1:8888` | Hindsight HTTP API base URL. Do not append `/v1`; the plugin builds the full path. |
-| `bank` | `hermes` | Existing Hindsight bank ID used for both recall and capture. The default reuses `hermes`; no dedicated plugin bank is needed. Multi-bank users can select another existing bank. |
-| `recall_max_tokens` | `1024` | Token budget sent to Hindsight recall (`max_tokens`). Integer from 1 to 16384. |
-| `capture` | `false` | Opt in to retaining the completed current turn. |
-| `agents` | `[]` | Case-insensitive exact `ctx.agent` names to process. Empty = all agents **except** `hermes` / `dsh`, which are skipped by default because they already inject Hindsight natively. |
-| `gatewayTimeoutMs` | `5000` | Magpie's timeout for this hook (100–10000 ms). The plugin finishes its recall 200 ms earlier to fail open cleanly. |
-| `allowRemote` | `false` | Required when `hindsight_api` is not loopback: recall sends the latest user message (up to 8 KB) to that host. |
-| `allowInsecureHttp` | `false` | Additionally required for plain `http://` to a non-loopback host. |
-
-`gatewayTimeoutMs` is a **Magpie host option**, not a Hindsight server setting. The 1000 ms host default is often too short for recall from a populated bank, so the plugin ships 5000 ms; clearing all options restores the host's 1000 ms default.
-
-Example: enable only agents without native injection, reusing the existing `hermes` bank:
-
-```sh
-magpie plugin options @magpie-community/gateway-hindsight '{"bank":"hermes","agents":["claude","codex","opencode"]}'
-```
-
-To force-enable an agent that has native injection (not recommended unless the native side is disabled):
-
-```sh
-magpie plugin options @magpie-community/gateway-hindsight '{"bank":"hermes","agents":["hermes"]}'
-```
-
-Restore runtime defaults:
-
-```sh
-magpie plugin options @magpie-community/gateway-hindsight off
-```
-
-### Behavior
-
-- Supported wire protocols: OpenAI Chat Completions, Anthropic Messages, OpenAI Responses, and Gemini.
-- Only host-classified local requests (`ctx.origin === "local"`) are processed.
-- One recall per user turn: the query is `ctx.query` (client notices stripped by the host) or, when empty, the turn's text capped at 8192 characters, with Hindsight's `budget: "low"`. Tool-loop requests of the same turn reuse the cached block instead of recalling again.
-- Memories are wrapped as untrusted historical evidence and appended to that turn's **user message**, never the system prompt, so the conversation prefix stays stable across tool-loop requests. They are not added as tools.
-- An empty or failed recall leaves the model request unchanged. An Hindsight outage does not block inference.
-- With `capture: true`, a successful final answer is retained with the latest user text as one item. The retain call uses `async: true`.
-- Tool-call steps, failed requests, empty answers, and answers truncated by the output-token limit are not captured.
-- The deterministic `document_id` includes the Magpie session and turn content. Metadata contains only source, agent name, and protocol.
-
-### Cost, latency, and privacy
-
-**Each new user turn adds one Hindsight recall request and its latency.** Recalled memories consume model input tokens, but a turn's block is sticky across its tool loop, so provider prompt-cache reuse is preserved instead of being invalidated on every request.
-
-Recall sends the latest user text (up to 8 KB) to the configured Hindsight server on every new turn. With capture enabled, the final assistant answer is also sent, and Hindsight performs memory extraction after completed turns, which can incur its own model usage. A non-loopback server requires `allowRemote: true`, and plain HTTP to it also requires `allowInsecureHttp: true`; this plugin does not add authentication headers or TLS by itself. Keep capture off unless you want this data stored.
-
-### Known limitations
-
-- The plugin processes local Magpie callers only; there is no remote-caller opt-in.
-- Capture stores the current user/assistant turn, not a whole conversation or tool transcript.
-- Anthropic, Responses and Gemini paths are covered by mock unit tests only; Chat Completions is the only protocol verified end to end so far.
-- Hindsight does not guarantee idempotency for this plugin's generated `document_id`; unusual retries can still create duplicates.
-- Recalled text is marked untrusted, but no wrapper can make hostile memory content completely safe. Review bank contents and access controls.
-
-### Development and verification
-
-```sh
-npm test
-npm run check
-```
-
-The tests use mocked Hindsight responses and cover defaults, agent filtering, user-turn attachment, fail-open recall, default-disabled capture, opt-in retain payloads, and truncated-answer rejection. Unit tests are not a substitute for acceptance against your own Magpie/Hindsight versions.
-
-**Release acceptance:** Chat Completions was exercised through a local Magpie gateway against the existing `hermes` bank on Hindsight HTTP API 1.1.0, with `gatewayTimeoutMs: 5000`. The model returned a public account name available only from recall; opt-in retain was read back through Hindsight document chunks; with `capture` omitted, a completed `stop` turn created no matching document. The other protocols currently have mocked unit coverage only.
-
-### AI participation
-
-This project was developed with AI assistance, including implementation, tests, and documentation. Runtime behavior must still be reviewed and verified in your own environment before handling sensitive conversations.
-
-### License
-
-[Apache-2.0](LICENSE) · © 2024-2026 Sam-Dancing™
+[中文](#中文) · [English](#english) · v0.2.0 · Apache-2.0
 
 ---
 
-<a id="中文"></a>
 ## 中文
 
-这是一个基于 **Magpie 异步网关 hooks** 的 [Hindsight](https://github.com/vectorize-io/hindsight) 记忆插件。
+### 这是干什么用的？
 
-每个新的用户轮次，插件只召回一次相关记忆，并把记忆块附加到该轮用户消息上；同一轮的工具循环中注入保持逐字不变（sticky），模型提供方的 prompt cache 不会失效。收到完整回答后，可选地 retain 当前用户/助手轮次。**采集默认关闭。**
+**一句话说清楚**：只要你的 AI 工具（Claude Code、Codex、OpenCode、Cursor、MiMoCode 等）流量走了 [Magpie](https://github.com/yetone/magpie) 网关，这个插件就能在**你每次提问前，自动从 [Hindsight](https://github.com/vectorize-io/hindsight) 找回相关历史记忆塞给模型**；如果你愿意，还能在**模型回答完后自动把对话存进记忆库**（写入默认关闭，需要你手动开）。
 
-```text
-Agent 客户端 ──► Magpie + magpie-hindsight ──► 模型提供方
-                        │
-                        └──────────────► Hindsight HTTP API
-                                         召回 / 可选采集
-```
+你为什么需要它？
 
-### 与 Hindsight 官方 Agent Plugins 的区别
+- **不用给每个 AI 工具单独折腾记忆插件**：很多新工具根本没有官方 Hindsight 插件，走网关一次配好，所有工具共享同一份长期记忆。
+- **不会和原生 Hindsight 打架**：自动识别 Hermes、DSH、Claude Code、Codex、OpenCode、Pi 等本机原生插件，原生已经接管的，网关会自动退让，避免重复塞记忆。
+- **自带可视化工作台**：不用改 JSON，打开插件页就能配策略、做实测、看命中率和耗时图表、浏览记忆库全貌（包括心智模型、行为指令、知识页面和后台任务）。
 
-Hindsight 官方 **Agent Plugins 和工具集成**位于具体 Agent 内，通常把 `recall_memory`、`retain_memory` 等操作暴露为**显式工具调用**。本插件位于网关层：Magpie 在推理前自动召回，不需要给客户端增加工具，也不要求每个 Agent 单独接入；可选采集同样发生在网关层。
+---
 
-同一时间只走一条记忆注入链路。Hermes Agent 和 DeepSeek Harness 自带 Hindsight 自动注入，所以本插件**默认跳过它们**——即使 `agents` 为空也不会重复注入。想强制开启就把它们写进 `agents`，或者只给没有原生集成的 Agent 配白名单。
+### 快速上手（3 步）
 
-### 环境要求
+**前提**：本机（或局域网/远端）已经跑着一个 Hindsight 服务，默认地址 `http://127.0.0.1:8888`，并且至少有一个现成的记忆库（默认用 `hermes`）。
 
-- 支持异步网关 hooks（`magpie.hooks`）的 Magpie，v0.1.1273 或更新版本。
-- Bun 1.3.8 或更新版本；插件运行时可由 Magpie 管理。
-- 提供 `/v1/default/banks/{bank_id}/memories` API 的 Hindsight 服务。
-- 仅在运行本仓库测试时需要 Node.js 22 或更新版本。
+1. **安装插件**
+   在 Magpie 的插件市场安装，或者本地源码安装：
+   ```sh
+   magpie plugin add /path/to/magpie-hindsight
+   ```
+2. **打开工作台**
+   在 Magpie 里点 **插件 → Hindsight Memory**，顶部先点一下 **「检查连接」**，确认 Hindsight 服务和记忆库都通了。
+3. **选哪些工具走网关 & 顺手测一把**
+   在 **Agents** 页给需要的工具把「召回」设为 **网关处理**（如果它已经装了原生插件，保持「自动」即可）。
+   点开页面下方的 **「网关全链路实测」**，随便输入一句问题点「模拟召回」——不调大模型、不写库，当场就能看到网关耗时和实际会塞给模型的记忆内容。
 
-### 安装
+---
 
-```sh
-magpie plugin add @magpie-community/gateway-hindsight
-magpie plugin list
-```
+### 主要功能
 
-从源码目录安装：
+| 模块 | 能做什么 |
+| --- | --- |
+| **自动记忆召回** | 支持 OpenAI Chat Completions、OpenAI Responses、Anthropic Messages、Gemini 四种协议。同轮工具循环自动复用缓存，不重复查库；超时或断连直接放行，绝不拖死对话。 |
+| **按需写入记忆** | 默认关闭。打开总开关后，只在模型给出完整最终回答时异步提交给 Hindsight，自带幂等去重，后台追踪入库结果。 |
+| **与原生 Hindsight 对齐** | 支持配置召回深度（`low`/`mid`/`high`）、事实类型过滤（观察总结/世界知识/经验事实）、标签匹配策略（`any_strict`/`all_strict`/`any`/`all`/`exact`）、优先观察总结（`prefer_observations`）及写入整理范围（`observation_scopes`）。 |
+| **多 Agent 策略与分库** | 支持自动识别、手动指定和兼容旧名单三种模式；支持给每个 Agent 单独指定不同的已有记忆库；自动标注已装 Hindsight MCP 的工具。 |
+| **记忆库浏览器（只读）** | 直接在工作台里查记忆列表、语义召回打分预览、**反思问答（Reflect）**、源文档下钻、**心智模型**、**行为指令**、**知识页面**与**后台任务队列**。 |
+| **可视化活动统计** | 24 小时 / 7 天 / 30 天时间趋势图、各 Agent 命中率与平均耗时对比、累计注入体积、事件流水筛选。统计存本地 SQLite，**不保存任何对话正文**。 |
+| **Windows 本机服务助手** | 一键启停本机 Hindsight Web 控制台（优先 9999，被占用自动切 19999）、检查并更新本机 API/Web，文件被锁时直接给出单行维护命令。 |
 
-```sh
-magpie plugin add /path/to/magpie-hindsight
-```
+---
 
-### 配置
+### 常用配置项
 
-```sh
-magpie plugin options @magpie-community/gateway-hindsight '{
-  "hindsight_api": "http://127.0.0.1:8888",
-  "bank": "hermes",
-  "recall_max_tokens": 1024,
-  "capture": false,
-  "agents": [],
-  "gatewayTimeoutMs": 5000
-}'
-```
+工作台里都能直接点选，下面是对应的底层字段说明：
 
-| 配置项 | 默认值 | 说明 |
+| 字段 | 默认值 | 说明 |
 | --- | --- | --- |
-| `hindsight_api` | `http://127.0.0.1:8888` | Hindsight HTTP API 根地址。不要附加 `/v1`，插件会构造完整路径。 |
-| `bank` | `hermes` | recall 和 capture 共用的现有 Hindsight bank ID。默认直接复用 `hermes`，无需插件专用 bank；多 bank 用户可选择另一个现有 bank。 |
-| `recall_max_tokens` | `1024` | 发送给 Hindsight recall 的 `max_tokens` 预算，范围 1–16384。 |
-| `capture` | `false` | 显式开启后才 retain 完整结束的当前轮次。 |
-| `agents` | `[]` | 要处理的 `ctx.agent` 名称，大小写不敏感精确匹配；空数组 = 全部 Agent，**但默认跳过**已有原生注入的 `hermes` / `dsh`。 |
-| `gatewayTimeoutMs` | `5000` | Magpie 给本 hook 的超时时间（100–10000ms）。插件会提前 200ms 结束自身 recall，以便干净地失败放行。 |
-| `allowRemote` | `false` | `hindsight_api` 非 loopback 时必须显式开启：recall 会把最新用户消息（最多 8KB）发往该主机。 |
-| `allowInsecureHttp` | `false` | 非 loopback 且为纯 `http://` 时还需额外开启。 |
+| `hindsight_api` | `http://127.0.0.1:8888` | Hindsight 服务根地址（不要带 `/v1`）。 |
+| `bank` | `hermes` | 默认共享记忆库 ID（必须已存在，插件不会私自建库）。 |
+| `agent_mode` | `auto` | `auto`（自动防重复）/ `manual`（全手动）/ `legacy`（兼容旧版 `agents` 名单）。 |
+| `capture` | `false` | 网关自动写入总开关，默认关闭。 |
+| `recall_max_tokens` | `1024` | 单次召回 Token 预算（`1–16384`）。 |
+| `recall_budget` | `low` | 召回深度：`low`（快）/ `mid`（均衡）/ `high`（深度）。 |
+| `recall_types` | `[]` | 限定召回的事实类型，留空为全部；可选 `observation`、`world`、`experience`。 |
+| `recall_prefer_observations` | `false` | 为 `true` 时优先用整理后的观察总结，自动剔除已被总结覆盖的原始事实。 |
+| `recall_tags` | `[]` | 可选标签过滤；填了之后，网关写入的新记忆也会自动带上这些标签。 |
+| `recall_tags_match` | `any_strict` | 标签匹配方式：`any_strict` / `all_strict` / `any` / `all` / `exact`。 |
+| `retain_observation_scopes` | `""` | 写入整理范围：留空跟随库默认，或选 `combined` / `per_tag` / `shared`。 |
+| `injection_max_bytes` | `16384` | 单次请求允许附加的总记忆字节数（含历史轮次重放，`1024–131072`）。 |
+| `gatewayTimeoutMs` | `5000` | 宿主给钩子的总等待时间（预留 200ms 给宿主，实际召回上限最多 8000ms）。 |
+| `allowRemote` / `allowInsecureHttp` | `false` | 连接非本机地址需显式开启；远端明文 HTTP 需再开第二项。 |
+| `port` | `3482` | 本地工作台服务端口，冲突时可在启动页直接换端口恢复。 |
 
-`gatewayTimeoutMs` 是 **Magpie 宿主选项**，不是 Hindsight 服务端配置。宿主默认 1000ms 对记忆较多的 bank 常常不够，因此插件默认 5000ms；清空全部选项会恢复宿主的 1000ms。
+<details>
+<summary>常见问题与排障（Windows 端口 / 文件锁定 / 缓存与隐私）</summary>
 
-示例：只给没有原生注入的 Agent 开启，复用现有 `hermes` 库：
+- **为什么请求走了网关，但没触发记忆召回？**
+  去 **Agents** 页看该工具的「召回」列：如果它显示「原生已启用，网关自动退让」，说明你本机装了原生 Hindsight 插件，网关故意不重复塞；如果显示「待确认」或「暂未接入原生检测」，手动改成「网关处理」并保存即可。
+- **为什么 9999 端口起不来，跳到了 19999？**
+  Windows 开启 Hyper-V / WinNAT 后经常会把 `9925–10024` 划成系统保留端口。用 19999 完全正常；想拿回 9999，可在管理员 PowerShell 重置动态端口范围：
+  ```powershell
+  netsh int ipv4 set dynamicport tcp start=49152 num=16384
+  netsh int ipv6 set dynamicport tcp start=49152 num=16384
+  net stop winnat; net start winnat
+  ```
+- **更新本机 Hindsight API 时提示 `hindsight-api.exe` 被锁定？**
+  因为 8888 服务正在运行，Windows 不允许覆盖正在运行的 exe。工作台会自动生成一行 `maintain` 命令，复制后贴进管理员 PowerShell 跑一遍即可（会自动先查版本、停服、更新、重启并校验 `/health`）。
+- **统计数据存哪？会泄露对话内容吗？**
+  只存计数、耗时、字节数、状态码和 Agent/Bank ID，**绝不存对话和记忆正文**。SQLite 位于 `~/.cache/magpie/hindsight/activity.sqlite`（可用 `MAGPIE_HINDSIGHT_STATE_DIR` 改目录），自动保留约 31 天。
+- **Hindsight 挂了会影响正常聊天吗？**
+  不会。单次超时直接放行原始请求；连续失败 3 次（或触发 429 限流）自动进入 15 秒熔断冷却，期间不再等待。
 
-```sh
-magpie plugin options @magpie-community/gateway-hindsight '{"bank":"hermes","agents":["claude","codex","opencode"]}'
-```
+</details>
 
-要强制覆盖某个自带注入的 Agent（不推荐，除非原生侧已关）：
+---
 
-```sh
-magpie plugin options @magpie-community/gateway-hindsight '{"bank":"hermes","agents":["hermes"]}'
-```
+### 本地开发与测试
 
-清除已保存配置并恢复运行时默认值：
-
-```sh
-magpie plugin options @magpie-community/gateway-hindsight off
-```
-
-### 工作方式
-
-- 支持 OpenAI Chat Completions、Anthropic Messages、OpenAI Responses 和 Gemini 协议。
-- 只处理宿主判定为本地的请求（`ctx.origin === "local"`）。
-- 每个用户轮次只召回一次：查询优先用 `ctx.query`（宿主已剥离客户端环境通知），为空时取该轮文本，最多 8192 字符，并设置 Hindsight `budget: "low"`；同一轮的工具循环直接复用缓存块，不再召回。
-- 记忆作为不可信历史资料包裹后附加到该轮**用户消息**，不进入 system prompt，工具循环前后对话前缀保持稳定。
-- 召回为空或失败时保留原模型请求，Hindsight 故障不会阻断推理。
-- `capture: true` 时，把最新用户文本和成功的最终助手回答作为一个 item retain；请求使用 `async: true`。
-- 工具调用中间步、失败请求、空回答以及因输出 token 上限截断的回答不会采集。
-- 确定性 `document_id` 包含 Magpie 会话和轮次内容的哈希；metadata 只包含来源、Agent 名称和协议。
-
-### 成本、延迟与隐私
-
-**每个新的用户轮次只增加一次 Hindsight recall 及其延迟。** 注入的记忆消耗模型输入 token，但同一轮的工具循环复用同一注入块，prompt cache 不会每步失效。
-
-recall 会把最新用户文本（最多 8KB）发送到所配置的 Hindsight 服务；开启 capture 后还会发送最终助手回答。非 loopback 服务必须显式 `allowRemote: true`，纯 HTTP 还需 `allowInsecureHttp: true`；本插件自身不添加认证请求头或 TLS。不希望保存这些内容时保持 capture 关闭。
-
-### 已知限制
-
-- 仅处理 Magpie 本地调用方，没有开放远程调用方的开关。
-- capture 只保存当前用户/助手轮次，不保存整段历史或工具调用记录。
-- Anthropic、Responses、Gemini 目前仅有 mock 单元测试；只有 Chat Completions 做过真实端到端验收。
-- Hindsight 不保证以本插件生成的 `document_id` 去重；异常重试仍可能产生重复记忆。
-- 召回文本虽被标记为不可信，但包裹格式不能彻底消除恶意记忆的提示注入风险。请审查 bank 内容和访问权限。
-
-### 开发与验证
+需要 Node.js >= 22（SQLite 持久化测试需 Bun >= 1.3.8）：
 
 ```sh
 npm test
 npm run check
+bun test test/observability.test.mjs
 ```
 
-测试使用 mock Hindsight 响应，覆盖默认配置、Agent 过滤、用户轮次附加、召回失败放行、默认不采集、显式 retain 请求体，以及截断回答拒绝采集。单元测试不能替代你对自己 Magpie/Hindsight 版本的端到端验收。
+---
 
-**发布验收：** Chat Completions 已在 `gatewayTimeoutMs: 5000` 下，通过本地 Magpie 网关连接 Hindsight HTTP API 1.1.0 的现有 `hermes` bank 实测。模型返回了仅能从召回记忆得知的公开账号名；显式 retain 后通过 Hindsight 文档 chunk 回读到采集内容；省略 `capture` 配置时，一个完整 `stop` 轮次没有新增匹配文档。其他协议目前仅有 mock 单元测试覆盖。
+## English
 
-### AI 参与声明
+### What is this?
 
-本项目在 AI 辅助下完成，包括实现、测试与文档。在处理敏感对话前，仍须在自己的环境中审查并验证实际运行行为。
+**Hindsight Memory (`magpie-hindsight`)** connects any AI coding tool routed through the [Magpie](https://github.com/yetone/magpie) gateway to your [Hindsight](https://github.com/vectorize-io/hindsight) long-term memory server.
 
-### 许可证
+Before each prompt reaches the model, it recalls relevant memories and attaches them cleanly to the user turn. If you opt in (`capture: true`, **off by default**), it asynchronously saves completed turns back to Hindsight. It also ships a local visual workbench for per-agent routing, live gateway simulation, memory exploration, and usage analytics.
+
+### Why use it?
+
+- **One setup for every tool**: Give long-term memory to tools that don't have a native Hindsight integration.
+- **No double-injection**: Auto-detects native integrations (Hermes, DSH, Claude Code, Codex, OpenCode, Pi, etc.) and steps aside when native hooks are active.
+- **Full Hindsight 1.3 visibility**: Inspect memories, semantic recall scores, Reflect synthesis, source documents, mental models, directives, knowledge pages, and background operations right inside Magpie.
+
+### Quick Start
+
+Make sure a Hindsight server is running (default `http://127.0.0.1:8888`) with an existing bank (default `hermes`).
+
+1. Install from Magpie's plugin marketplace, or from a local checkout:
+   ```sh
+   magpie plugin add /path/to/magpie-hindsight
+   ```
+2. Open **Plugins → Hindsight Memory** in Magpie and click **Check connection**.
+3. Pick which agents should use the gateway in the **Agents** tab, and use the built-in **Gateway Simulator** to test a live recall without calling an LLM or writing to your bank.
+
+### Key Capabilities
+
+- **4 wire formats**: OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, and Gemini.
+- **Safe & fast runtime**: Per-turn LRU cache with tool-loop replay, byte-bounded injection, short failure cooldown (circuit breaker), and fail-open behavior so Hindsight outages never block chat.
+- **Native parameter parity**: Supports `recall_budget` (`low`/`mid`/`high`), `recall_types` (`observation`/`world`/`experience`), `recall_prefer_observations`, `recall_tags` + `recall_tags_match` (`any_strict`/`all_strict`/`any`/`all`/`exact`), and `retain_observation_scopes` (`combined`/`per_tag`/`shared`).
+- **Visual analytics**: 24h / 7d / 30d trend chart, per-agent hit rate and average latency breakdown, injected byte totals, and filterable event logs stored locally in SQLite (counts & metadata only—never conversation text).
+- **Read-only Memory Explorer**: Browse memories, semantic recall preview, Reflect Q&A, documents, mental models, directives, knowledge pages, and async operations queue.
+- **Windows local service controls**: Start/stop the Hindsight Web console (port 9999 with automatic 19999 fallback) and run safe preflighted updates with one-line maintenance fallback when `hindsight-api.exe` is locked.
+
+### Development
+
+Requires Node.js >= 22 and Bun >= 1.3.8 (for `bun:sqlite` persistence tests):
+
+```sh
+npm test
+npm run check
+bun test test/observability.test.mjs
+```
+
+### AI Disclosure / AI 参与声明
+
+This plugin was developed with AI assistance. Review settings and data flow before enabling remote Hindsight URLs or conversation capture on sensitive chats.
+
+本项目在 AI 协助下开发与迭代。开启远端服务地址或对话写入前，请确认相关隐私与安全选项。
 
 [Apache-2.0](LICENSE) · © 2024-2026 Sam-Dancing™

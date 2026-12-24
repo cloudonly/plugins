@@ -1,11 +1,66 @@
 [English](README.md) | [中文](README.zh-CN.md)
 
-# magpie-aws-quick — Use your own Amazon Quick (AWS Quick) account in magpie
+# magpie-aws-quick
 
-Turns **your own** Amazon Quick sign-in (browser OAuth or desktop login) into a [magpie](https://github.com/yetone/magpie)
-provider (`aws-quick`), so agents routed through magpie — Claude Code, Codex,
-Gemini CLI, OpenCode, etc. — can use the models behind Quick
-(see `magpie models | grep aws-quick`).
+[![npm](https://img.shields.io/npm/v/magpie-aws-quick.svg)](https://www.npmjs.com/package/magpie-aws-quick)
+[![license](https://img.shields.io/npm/l/magpie-aws-quick.svg)](LICENSE)
+
+An OpenCode / [magpie](https://github.com/yetone/magpie) provider plugin
+(`aws-quick`) that serves the models behind **your own** Amazon Quick
+(AWS Quick) account to any agent routed through magpie: Claude Code, Codex,
+Gemini CLI, OpenCode, pi and others. Sign in through the browser (OAuth) or
+reuse the Quick desktop app's login.
+
+## Architecture
+
+```
+ Claude Code / Codex / OpenCode / pi …
+        │  Anthropic · Responses · Chat · Gemini
+        ▼
+ magpie gateway (127.0.0.1:3425)
+        │  OpenAI Chat Completions (stream / non-stream)
+        ▼
+ magpie-aws-quick ── translate · thread reuse · tool bridge · quota
+        │  bidirectional WebSocket
+        │    up:   JSON events (user_message, session_connect, ping)
+        │    down: AWS event-stream frames → OpenAI SSE chunks
+        ▼
+ Amazon Quick chat service  (direct OAuth session, or the desktop app's local outpost)
+```
+
+## Engineering highlights
+
+- **Streaming protocol translation.** Decodes Quick's AWS event-stream
+  frames (`text_delta`, `thinking_delta`, `turn_usage`, `message_complete`,
+  tool events) and re-emits them as OpenAI SSE `content`,
+  `reasoning_content`, `tool_calls` and `usage`, without buffering the
+  reply. A turn ends on the same rule the desktop renderer uses.
+- **Incremental hash-chain thread reuse.** Quick keeps history server-side
+  per thread, while clients resend the whole transcript on every request.
+  A canonical hash chain over the message list, plus fuzzy anchors and a
+  session-key fallback, finds the exact continuation point, so a reused
+  thread only receives the new messages. Cross-account failover and edited
+  histories fall back safely to a fresh thread. See [Thread reuse](#thread-reuse).
+- **Tiered compaction under the 64 KB frame limit.** Quick caps each
+  `user_message` frame at 64 KB. Tool specs step down from full JSON schema
+  to typed signatures, then a lite form, then names only. The system prompt
+  is clipped at its tail and older history and tool results are trimmed
+  last. The model is told once per thread exactly what was cut.
+- **Client tool bridge.** Client tools run on the user's machine through an
+  honest JSON tool convention that works on every Quick tier (fast,
+  balanced, smart). It includes a streaming, fence-aware parser,
+  case-insensitive name canonicalization, shallow argument validation with
+  correction on the next turn, and aliasing for names that collide with
+  Quick's built-ins.
+- **Quota- and plan-aware routing.** Reads Quick's session and monthly
+  usage windows, reports exhausted windows to magpie with `resetsAt` /
+  `Retry-After`, and steps `advanced` down to `smart` on plans that don't
+  include it. Empty upstream turns stay empty, so magpie can retry or fail
+  over.
+- **Tested without a real account.** 230+ `node --test` cases. Close to 80
+  of them run end-to-end against an in-process fake Quick WebSocket server
+  covering streaming, tool calls, thread reuse, failover, quota and the
+  permission reviewer.
 
 > **Recommended clients: Claude Code or pi (pi-agent).** The plugin is
 > developed against these two. In Claude Code, tool calls, thread reuse
@@ -17,11 +72,6 @@ Gemini CLI, OpenCode, etc. — can use the models behind Quick
 > switches accounts in the official Quick app in one click and copies chat
 > sessions between accounts through Quick's cloud API, with no reverse proxy.
 
-> ⚠️ For personal use with your own account only. This drives the desktop
-> client's internal bidirectional WebSocket protocol (not a public API) and
-> very likely violates AWS terms of service; your account may be limited or
-> banned. Use at your own risk.
-
 ## How it works
 
 magpie has a real plugin mechanism: it loads **OpenCode provider plugins** in
@@ -32,7 +82,7 @@ Agent ──(Anthropic / Responses / Chat / Gemini)──▶ magpie gateway 127.
       ──(OpenAI Chat Completions)──▶ this plugin's fetch ──▶ wss://<qbs-cell>/streaming/quickwork-chat-bidirectional-stream
 ```
 
-The key point: **no packet capture, no proxy, no app patching**. The Amazon
+The key point: **it reuses what the desktop app already ships, and nothing is intercepted or modified**. The Amazon
 Quick desktop app already bundles a Python backend (`quickwork-agent`, packed
 in `resources/agent.zip`). Run standalone with `--outpost-only`, it exposes
 local endpoints — `/health`, `/auth/status`, `/auth/sncs-session`,
@@ -132,6 +182,15 @@ concrete model (`resolved_model_id`/`served_model_id` in `turn_usage`):
 The `X-Magpie-Effort` header (or body's `reasoning_effort`/`thinking_effort`)
 maps to `thinking_effort`: `off/low/medium/high/max`.
 
+## Disclaimer
+
+An engineering research plugin for personal use and protocol
+interoperability with your own Amazon Quick account. Not affiliated with or
+endorsed by Amazon/AWS. It uses the same protocol as the Quick desktop
+client, which is not a published API and may change at any time. Please make
+sure your use complies with the AWS terms that apply to your account.
+Provided as is, without warranty (MIT).
+
 ## Install
 
 ### 1. Requirements
@@ -204,7 +263,13 @@ widget, which also assumes the allowance resets on the 1st of next month.
 
 ### Options
 
-A few plugin options tune request handling (`magpie plugin options aws-quick '{…}'`):
+A few plugin options tune request handling. Set them with
+`magpie plugin options magpie-aws-quick '{"clipArchive":true}'`. The JSON
+replaces every option set before, so pass them all in one object.
+`magpie plugin options magpie-aws-quick` shows the current ones, and `off`
+clears them; magpie restarts the plugin by itself. Windows PowerShell 5.1
+strips the inner quotes, so escape them there:
+`'{\"clipArchive\":true}'` (PowerShell 7, cmd and Git Bash need no escaping).
 
 - `headerWaitMs` (default `10000`): streaming requests return response headers
   after Quick's first output **or** this long, whichever comes first — Quick
@@ -221,6 +286,58 @@ A few plugin options tune request handling (`magpie plugin options aws-quick '{�
 - `stableDeviceId` (default `true`): direct sessions send a stable
   per-account device id as `outpostId` (see Device ids above); `false` sends
   an empty value.
+- `toolSpecReanchorTurns` (default `6`): on a reused thread only a short
+  tool reminder rides each turn, and smaller models gradually drift into
+  answering in plain text — the agent-visible "no tools" failure. Every
+  this-many reminder turns the full tool spec is sent again to re-anchor
+  the convention; a plain-text answer to tool results forces one early.
+  `0` disables the periodic re-anchor.
+- `instructionsAttachment` (default `false`, opt-in): when the user
+  instructions extracted for the prompt (CLAUDE.md / AGENTS.md /
+  `<user_instructions>`) exceed their prompt budget, uploading the full text
+  as an `instructions.md` thread file attachment instead of cutting it can
+  be enabled with `true`. Off by default because Opus-class models (smart)
+  treat attached instructions as untrusted data and may refuse them as
+  prompt injection (verified live) — only enable this for fast/balanced
+  setups whose CLAUDE.md exceeds the frame.
+- `toolConvention` (default `'json'`): how client tools are presented to the
+  model — `'json'` asks for ```json `need_tool` blocks (works on every mode);
+  `'tag'` restores the older `<tool_call>` text convention as a fallback.
+- `splitContext` (default `false`) lets long messages and tool
+  results use the full frame, then splits larger inputs across turns in the
+  same thread. Each preliminary turn costs a model call and adds latency.
+  The adapter requests an acknowledgement with web search off and stops
+  on unexpected tool activity or a missing acknowledgement. Quick can still
+  start a server-side action before the adapter sees it. Use only with
+  trusted input. When on, it takes precedence over `clipArchive`.
+  Rendered input over 512 KiB, more than 12 preliminary turns, or insufficient
+  final-frame space for instructions and attachments returns HTTP 413.
+  Existing tool formatting and instruction extraction still apply.
+- `clipArchive` (default `false`, opt-in): when a rebuilt thread's transcript
+  does not fit one 60KB frame, the turns that get dropped are written verbatim
+  to `<store>/threads/<thread>-<time>.md` and the frame carries an index plus
+  that path, instead of only the line "N earlier message(s) omitted". Off by
+  default: the dropped blocks are your own content (tool output, possibly
+  secrets and private code), so writing them to disk has to be a choice.
+  The directory is the plugin's store dir (`%APPDATA%\magpie-aws-quick\` on
+  Windows, `~/.config/magpie-aws-quick/` on Linux,
+  `~/Library/Application Support/magpie-aws-quick/` on macOS) plus
+  `threads/`; the newest 40 files are kept, older ones are pruned. The note
+  never claims a file exists unless one was actually written.
+- `clipArchiveUpload` (default `false`, opt-in): also upload the clip file
+  through the cloud attachment channel, for clients whose tool list cannot
+  read a local path. Off by default: it costs an extra round-trip per clipped
+  turn, and smart has been observed to read the attachment channel as external
+  data. Only meaningful together with `clipArchive`.
+- `streamContinuations` (default `1`): Quick caps one turn's output (about
+  64k tokens, ~10 minutes) and cuts the turn off with a generic "Something went
+  wrong". When that happens while the model is still only reasoning — no text
+  or tool call sent to the client yet — the plugin asks it to continue on the
+  same thread from the tail of its reasoning, up to this many times. `0` off.
+- `thinkOnlyStallMs` (default `240000`): when such a cutoff happens with no
+  continuation left and the attempt thought for at least this long, the turn
+  fails as a non-retryable `422 invalid_request_error` (split the task or lower
+  the effort) instead of a 502 the client would re-send unchanged.
 
 ## FAQ
 
@@ -246,14 +363,21 @@ browser or in a private/incognito window, without signing out of the others.
   server-side toolchain (browser, local files, MCP, …); its `tool_start`/
   `tool_result` events are executed by Quick itself while clients only observe,
   and `message_complete.tool_calls` is always empty. OpenAI `tools` sent by
-  the client are injected as a `<tool_call>{json}</tool_call>` text convention
-  and parsed back into standard `tool_calls`; `tool`-role results render as
-  `[tool_result …]` continuing the same thread. The full tool spec is sent
+  the client are injected as an honest-JSON convention — the model replies
+  with a ```json `{"status":"need_tool","calls":[…]}` block, parsed back into
+  standard `tool_calls` — on every mode (the older `<tool_call>` wording was
+  refused as prompt injection on smart; the JSON form succeeds on fast,
+  balanced and smart, verified live). `toolConvention: 'tag'` restores the
+  `<tool_call>{json}</tool_call>` convention as a fallback;
+  `tool`-role results render as `[tool_result …]` continuing the same thread. The full tool spec is sent
   once per thread; later turns on a reused thread carry only a short
   reminder, because everything in the message stays in Quick's thread
-  history and counts toward the context. Reliability depends on the
-  model honoring the convention — verified stable under
-  `tool_choice:'required'` for smart/advanced; occasionally the model answers
+  history and counts toward the context, with the full spec re-sent every
+  few turns (`toolSpecReanchorTurns`) so the convention doesn't fade.
+  Parsed calls are validated against the declared schema, and violations
+  ride the next turn as corrections so the model can fix its arguments
+  instead of repeating them. Reliability still depends on the
+  model honoring the convention; occasionally the model answers
   directly with its own tools (e.g. web search) instead, which shows up as a
   plain-text reply. If the model instead invokes a client-declared tool
   through Quick's own native tool channel, the plugin recognizes the call and
@@ -325,8 +449,8 @@ npm test          # node --test test/*.test.mjs (fake WS server, no real account
 node _research/smoke-plugin.mjs fast   # live smoke (needs Quick signed in locally)
 ```
 
-Protocol details in [PROTOCOL.md](PROTOCOL.md). Research notes and captures
-live in `_research/` (not shipped with the plugin).
+Protocol details in [PROTOCOL.md](PROTOCOL.md). Local scratch scripts live in
+`_research/`, which is git-ignored and not shipped with the plugin.
 
 ## License
 

@@ -1,5 +1,9 @@
 <div align="center">
   <h1>magpie-context-folding</h1>
+
+<!-- readmeter:views -->
+![README](https://github.com/LIghtJUNction/gh-readmeter/releases/download/portfolio-readmeters/repo-1434207568.gif)![README views (estimated)](https://img.shields.io/github/downloads/LIghtJUNction/gh-readmeter/portfolio-readmeters/repo-1434207568.gif.svg?label=README+%E6%9F%A5%E7%9C%8B%E6%AC%A1%E6%95%B0%EF%BC%88%E4%BC%B0%E7%AE%97%EF%BC%89&style=flat-square&labelColor=24292f&color=087f70&displayAssetName=false)
+<!-- /readmeter:views -->
   <p><strong>让 Agent 主动收起已经完成的长过程，同时保留可精确恢复的原文。</strong></p>
   <p>主动整理 · 显式标记 · 持久归档 · 内容哈希 · 按需恢复</p>
 
@@ -275,6 +279,12 @@ max_session_bytes = 67108864
 `delay_requests = 1` 表示留出一次完整观察机会；`min_savings_tokens` / `minSavingsTokens` 仅兼容旧配置，不再影响折叠；`max_session_bytes` 是归档容量上限，不是自动折叠阈值。
 
 任何存档失败、容量不足、并发冲突或恢复入口不明确的情况都应保留原文。
+
+### 排查上游提示词缓存
+
+在相同模型、协议、上游路由和会话中，比较连续两次仅追加消息的请求。临时将 `[folding].observe_only = true` 设置在项目配置中：插件将原请求原样转发，同时保留响应 usage 统计。正常折叠会改写历史消息，首次启用会加入折叠说明，因而原有的缓存前缀可能改变。上游是否命中缓存仍由提供方决定。
+
+OpenAI Chat Completions 的 `usage.prompt_tokens_details.cached_tokens` 和 Responses 的 `usage.input_tokens_details.cached_tokens` 都可能缺失；明确返回 0 和没有返回该字段是不同情况。对照真实 usage 与折叠统计中记录到缓存字段的请求数（`responseCacheReadUsageRequests`）。反馈时可提供脱敏后的相邻两次请求结构、usage、模型和协议，勿发送密钥或原始私密提示词。
 
 ## 从 0.3.x 升级
 

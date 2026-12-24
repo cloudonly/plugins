@@ -1,8 +1,23 @@
-# GemPT v0.10.1
+# GemPT v1.0.2
 
-[English Quick Start & Docs](./README.en.md) · [Antigravity Plugin README](./plugin/README.md) · [Third-Party Licenses](./THIRD_PARTY_LICENSES.txt)
+> **双脑合流：Antigravity × GPT / 多 CLI 编排与并行蜂群工作台**
+>
+> 前台由 Gemini 陪你聊架构、看画面做验收，后台把重工程实现交给 GPT / Codex 及 11 种可插拔执行 CLI（支持隔离 Git Worktree 并行、原生线程分叉缓存复用、6 档分工与动态编排与 Hive 像素蜂巢融合侧栏）。把执行交给蜂群，把判断留给自己。
+
+[English Quick Start & Docs](./README.en.md) · [Antigravity Plugin README](./plugin/README.md) · [Releases](https://github.com/Tesla-SHT/gempt/releases) · [Third-Party Licenses](./THIRD_PARTY_LICENSES.txt)
+
+[![观看 GemPT 宣传片 (01:46 · 1080p30)](./docs/promo_cover.jpg)](https://github.com/Tesla-SHT/gempt/releases/download/v0.11.1/gempt_v0110_lumin_1080p30.mp4)
+
+> 点击上方封面直接播放 / 下载高清宣传片（[gempt_v0110_lumin_1080p30.mp4](https://github.com/Tesla-SHT/gempt/releases/download/v0.11.1/gempt_v0110_lumin_1080p30.mp4) · 1080p30）。
 
 GemPT 让 Gemini 通过你的 [Magpie](https://github.com/yetone/magpie) 咨询所选下属模型、委派仓库任务，并在 **GemPT** 侧栏实时查看和介入运行。Magpie 插件、Antigravity stdio MCP、hooks、安装器和 CLI 共用一套 Node.js ESM 核心；运行时零第三方依赖（仅用 Node.js 内置模块），GemPT 随包提供预构建资源与完整第三方开源许可（[THIRD_PARTY_LICENSES.txt](./THIRD_PARTY_LICENSES.txt)）。
+
+## v1.0.2 亮点
+
+- **六档比例分工与四层 Autopilot 编排**：从 `gemini` 到 `autopilot` 按 GPT 新鲜 Token 占比分配工作；`Human → Gemini → GPT Lead → GPT Workers` 通过 `board_join`、子任务等待和血缘用量汇总协同，侧栏呈现父子层级。
+- **核心架构与存储升级**：SQLite 索引运行仓库与并发修复；Evolution Round 提供验证门禁、`owned_paths`、DAG 编排、ACP / stdio-duplex、熔断、死运行回收与 fresh-cache v2，并重构概览页。
+- **R1–R8 性能与缓存改进**：双侧提示缓存键共享、热会话复用、runner 探测短路与能力缓存、动态元数据零污染。
+- **可插拔 CLI 与双向控制**：新增 Pi / Step runners、Claude duplex steering、Gemini Board MCP，支持会话路由策略与命名预设，以及 Codex Desktop/CLI 托管实例隔离。
 
 ## 前置依赖与版本要求
 
@@ -10,7 +25,7 @@ GemPT 让 Gemini 通过你的 [Magpie](https://github.com/yetone/magpie) 咨询�
 | --- | --- | --- |
 | **Node.js** | `>= 22.13.0` | 运行 MCP server、hooks、CLI 与安装器 |
 | **Magpie** | `>= 0.1.1340` | 本地网关（默认 `http://127.0.0.1:3425`），从 [yetone/magpie](https://github.com/yetone/magpie) / [usemagpie.ai](https://usemagpie.ai) 安装并登录 ChatGPT/Codex 订阅 |
-| **Magpie 侧 GemPT 插件** | `0.10.1` | 提供 `Plugins → GemPT` 面板，并托管共享 Codex `app-server`（Windows 跨 Magpie 热重载独立存活，支持面板一键重启）；**仅单独安装 Codex CLI 无法替代** |
+| **Magpie 侧 GemPT 插件** | `1.0.2` | 提供 `Plugins → GemPT` 面板，并托管共享 Codex `app-server`（Windows 跨 Magpie 热重载独立存活，支持面板一键重启）；**仅单独安装 Codex CLI 无法替代** |
 | **Codex CLI** | `@openai/codex`（已实测 `0.164.0`） | 仅 `gpt_run` 仓库执行需要；通过 `npm install -g @openai/codex` 安装（纯 `gpt_ask` 咨询可不装） |
 | **Git** | 任意现代版本 | 仅并发隔离 `workspace="share"` 需要 |
 
@@ -26,7 +41,7 @@ GemPT 让 Gemini 通过你的 [Magpie](https://github.com/yetone/magpie) 咨询�
 
 ```bash
 # 推荐：从 GitHub tag 安装
-magpie plugin add github:yizhang-dream/gempt#v0.10.1
+magpie plugin add github:Tesla-SHT/gempt#v1.0.2
 ```
 
 > 注：`gempt` 尚未发布到 npm registry，请勿直接运行裸包名命令 `magpie plugin add gempt`（当前会返回 404）。
@@ -43,10 +58,10 @@ magpie plugin add github:yizhang-dream/gempt#v0.10.1
 
 ```bash
 # 推荐：通过 GitHub tag 一键安装
-npx --yes github:yizhang-dream/gempt#v0.10.1 install-agy
+npx --yes github:Tesla-SHT/gempt#v1.0.2 install-agy
 ```
 
-> 注：`gempt` 尚未发布到 npm registry，请使用上述 GitHub tag 渠道或从本地源码安装（裸 npm 命令 `npx --yes gempt@0.10.1 install-agy` 尚未生效）。
+> 注：`gempt` 尚未发布到 npm registry，请使用上述 GitHub tag 渠道或从本地源码安装（裸 npm 命令 `npx --yes gempt@1.0.2 install-agy` 尚未生效）。
 
 从本地源码安装时：
 - **Linux / macOS**：`bash install.sh`（支持 `--target <目录>`）
@@ -80,18 +95,25 @@ gempt init --non-interactive
 | --- | --- | --- |
 | `gpt_run` | `gempt_run` | 异步 Codex 仓库任务。传 `goal`、`cwd`，用 `access="inspect"` 只读调查或 `access="change"` 改代码。多路并发改同一 Git 仓库时传 `access="change"` + `workspace="share"`（基于已提交 `HEAD` 建独立 worktree；只读 `inspect` 禁止使用 `share`）。 |
 | `gpt_ask` | `gempt_ask` | 同步咨询。传 `goal`，可选 `cwd`、`file_paths` 与 `session_id`。整理日志或摘要时传 `tier="chore"`。 |
-| `gpt_ctl` | `gempt_ctl` | 状态查询、转向、中止或回复 `ask_gemini`（`action="status"|"steer"|"interrupt"|"reply"`）。在 Antigravity 打开 [GemPT](sidecar://gempt/gempt_live/) 侧栏，可切换至概览（含设置）、请求或会话。 |
+| `gpt_ctl` | `gempt_ctl` | 状态查询、转向、中止或回复 `ask_gemini`（`action="status"|"steer"|"interrupt"|"reply"`）。单任务结束后默认返回精简回执，设置 `full: true` 可读取完整 `msg`。在 Antigravity 打开 [GemPT](sidecar://gempt/gempt_live/) 侧栏，可切换至概览（含设置）、请求或会话。 |
 
-`gpt_run` 返回 `run_id`、`session_id` 和 `wait_command`。请优先原样通过 `run_command(WaitMsBeforeAsync=500)` 后台执行返回的 `wait_command` 等待系统唤醒（终端手动等待可用 `gempt-wait <run_id>`、`gempt-wait id1,id2` 或 `gempt-wait --all id1,id2`）。续聊传 `session_id`；失败返工省略 `session_id` 开新线程。
+`gpt_run` 返回 `run_id`、`session_id` 和 `wait_command`。原样通过 `run_command(WaitMsBeforeAsync=500, NotificationTimeoutSeconds=1800)` 后台执行返回的 `wait_command` 等待系统唤醒（终端手动等待可用 `gempt-wait <run_id>`、`gempt-wait id1,id2` 或 `gempt-wait --all id1,id2`）。续聊传 `session_id`。失败返工省略 `session_id` 开新线程。
 
-新线程按 Antigravity 当前的 Gemini 家族配对，已知家族也可用 `gemini_family` 传入。回执用 `paired:<family>` 标识配对，用 `mcp` 标识未识别家族时走默认模型。旧脚本显式传入 `tier` 时仍按指定档位路由。
+**主对话选模型。** 非 Autopilot 模式下可用 `gpt_swarm(action="models", all=true)` 查看 Magpie 模型 ID。主对话可在 `gpt_run`、`gpt_ask` 和 `gpt_swarm` 派单时传入 `provider/id` 格式的模型名，如 `model="codex/gpt-6.2-sol"`。`gpt_ask` 的 `model` 仅用于单模型咨询，不能与 `models` 同时传入。`consensus`、`challenge` 和 `codereview` 模式可传 `models` 数组或省略这两个参数。
+
+新 MCP 线程沿用面板中当前 Gemini 家族的配对。默认配对会从 Magpie 发现订阅模型。已知家族时可传 `gemini_family`，也可用 `tier` 指定档位。显式传入 `model` 时以该模型为准，回执档位为 `explicit`。恢复单模型会话时沿用原模型，传入新的 `model` 可切换模型。
+
+Economist 复用热缓存、从检查点回滚、压缩上下文或交接会话，不按成本自动更换模型、降低档位或思考强度。`auto_effort` 只调整思考强度。工作流达到预算软阈值时仅告警，硬上限仍阻止派单。未显式指定 `model` 时，遇到 429 配额限制可切换备用模型。
 
 点击顶栏 **中 / EN** 可立即切换语言。打开 **概览 → 连接与高级设置** 可跟随浏览器语言、配置本地或远程 Magpie 网关、测试尚未保存的连接、调整模型与 Codex 选项，以及恢复默认设置。恢复默认时会默认保留当前网关。远程网关可使用保存的 API 密钥。若需从环境变量取密钥，请在 GemPT 进程环境中将 `GEMPT_TRUSTED_GATEWAY` 设为该网关的 Base URL。
 
 ## 控制面板
 
 - **原生 Swarm 内核与工作台。** 用 `gpt_swarm` 分配工位，用 `gpt_board` 按频道通信。普通对话的单任务自动归入当前会话工作台。可在消息板管理频道，在图谱中查看蜂巢或导出提及关系 GIF。手动 AGY `/swarm` 工位沿用相同工作分工。
-- **MCP 编排供 Antigravity 使用。** 在 `Plugins → GemPT` 为 Hydrogen、Neon、Carbon 选择当前 Magpie 网关列出的任意模型（含用户在 Magpie 自建的路由组 ID；仓库任务要求该模型支持 Responses 和工具调用），或选择「默认模型」以使用 Magpie 探测到的默认 Codex 订阅模型。面板同时提供思考强度、Swarm、执行权限和实际 Token 占比。工作分工有 `0%` 关闭、`15%` 重活提示、`35%` 源码写转 GPT、`60%` 加每回合 5 步核实止损，以及 `80%` 入口直派加 2 步核实。用 `/gempt` 编排任务，用 `/gempt-chore` 做摘要、压缩和分类。
+- **MCP 编排供 Antigravity 使用。** 在 `Plugins → GemPT` 为 Hydrogen、Neon、Carbon 选择当前 Magpie 网关列出的任意模型（含用户在 Magpie 自建的路由组 ID；仓库任务要求该模型支持 Responses 和工具调用），或选择「默认模型」以使用 Magpie 发现的订阅模型。面板同时提供思考强度、Swarm、执行权限和实际 Token 占比。用 `/gempt` 编排任务，用 `/gempt-chore` 做摘要、压缩和分类。
+- **工作分工。** 按 GPT 未缓存输入与输出的占比分工。`gemini`（0%）只用 Gemini，`assist`（约 15%）增加咨询与每轮一次只读检查，`copilot`（约 35%）允许 Gemini 与 GPT 双方写入，`balanced`（约 50%）共享编排并由 GPT 负责写入，`delegate`（约 80%）由 GPT 执行且 Gemini 仍可编排多工位，`autopilot`（约 92%）由 Gemini 单点对接 GPT 老大，由老大派手下、等齐并验收。保留 `gemini_first`、`gpt`、`gpt_first` 旧配置别名。
+- **并发模式。** `routing_policy.concurrency` 独立于工作分工，控制活动 GPT 工位上限和助手深度（`max_depth`）。`solo` 最多 1 个活动工位，深度 0。`auto`（默认）最多 3 个活动工位，深度 1，局部任务用 0–1 个，可并行或高风险任务用 2–3 个。`parallel` 最多 6 个活动工位，深度 1，遇到可独立推进的任务主动分派 2–4 个。用户明确要求「请并行开多个工位」时，本轮可超出配置的活动工位上限，`solo` 也可加一层助手。
+- **按范围派单。** 审阅 1–5 个已知文件用同步 `gpt_ask(file_paths)`。单模块改动用 `gpt_run` 或一个 Swarm 工位。需要多工位时，用一对多 `gpt_swarm` 按文件或领域分工，各工位在 `gpt_board` 用 `@peer [handoff]` 自主交接。
 
 ## 命令行
 
@@ -111,12 +133,13 @@ gempt print-mcp --installed
 - **本地数据**：配置与会话默认位于 `~/.config/gempt/`（可用 `GEMPT_CONFIG`、`GEMPT_SESSIONS_DIR` 覆盖）。
 - **工作区边界**：Antigravity stdio `gpt_run` 默认 `access="change"` 并沿用配置的 Codex 沙箱（推荐 `workspace-write`）。建议在外部/敏感环境中配置环境变量 `GEMPT_WORKSPACE_ROOT` 限定允许访问的根目录。
 - **只读与 Worktree 隔离**：`access="inspect"` 严格禁止搭配 `workspace="share"`；`workspace="share"` 从已提交的 `HEAD` 检出（工作区未提交改动不会自动带入），创建时禁用目标仓库 Git hooks，并校验 worktree 归属。
+- **执行权限与联网**：两项设置默认关闭。`codex.unrestricted_inspect: true` 让检查任务也采用 `codex.default_sandbox`，包括续聊和派生。设为 `danger-full-access` 时，检查任务拥有当前用户的读写权限。`codex.network_access: true` 为 Codex 的只读和工作区沙箱开启联网，并允许 OpenCode 的网页工具。Codex 实时搜索由其 `config.toml` 中的 `web_search = "live"` 控制。
 - **回环鉴权**：Magpie 控制面板仅监听 `127.0.0.1:3498`，校验 Host/Origin、`x-gempt-key` 及本机身份文件；共享 Codex `app-server` 仅监听回环并启用 capability-token 认证。
 - **Live 会话隔离**：GemPT 默认按当前绑定的宿主会话过滤（`scope="session"`），未绑定时默认不跨会话泄露历史运行，需显式切到 `scope="all"` 查看全部。
 
 ## 升级与卸载
 
-- **升级**：在 Magpie 插件市场更新 **GemPT**（或重新运行 `magpie plugin add github:yizhang-dream/gempt#<新版本tag>`），并执行 `npx --yes github:yizhang-dream/gempt#<新版本tag> install-agy`。
+- **升级**：在 Magpie 插件市场更新 **GemPT**（或重新运行 `magpie plugin add github:Tesla-SHT/gempt#<新版本tag>`），并执行 `npx --yes github:Tesla-SHT/gempt#<新版本tag> install-agy`。
 - **卸载 Magpie 侧**：在 Magpie **Plugins** 页面移除 `gempt`，或执行 `magpie plugin remove gempt`。
 - **卸载 Antigravity 侧**：在 Antigravity Customizations 卸载 `gempt` 插件（或删除 `~/.gemini/config/plugins/gempt`），并删除 `~/bin/gempt-wait*`。
 - **清理个人配置（可选）**：删除 `~/.config/gempt/` 及本机隔离 worktree 目录（默认 `~/.cache/gempt-worktrees` 或 `%LOCALAPPDATA%\gempt-worktrees`）。

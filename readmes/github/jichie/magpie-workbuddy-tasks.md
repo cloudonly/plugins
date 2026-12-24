@@ -9,9 +9,9 @@
 复用你在 Magpie 中**已登录**的个人账号，一站式完成成长任务、微信小程序链式任务、运营活动、猫猫旅行、夜猫子、Buddy 盲盒与连登管家，并提供本地可视化看板、北京时间小时排程与 8 个 MCP 智能体工具。
 
 [![GitHub Stars](https://img.shields.io/github/stars/jichie/magpie-workbuddy-tasks?style=flat-square&logo=github&color=f59e0b)](https://github.com/jichie/magpie-workbuddy-tasks/stargazers)
-[![Version](https://img.shields.io/badge/version-0.4.0-10b981?style=flat-square)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-0.4.15-10b981?style=flat-square)](./CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](./LICENSE)
-[![Tests](https://img.shields.io/badge/tests-682%20passing-success?style=flat-square)](#目录与测试)
+[![Tests](https://img.shields.io/badge/tests-758%20passing-success?style=flat-square)](#目录与测试)
 [![Magpie Plugin](https://img.shields.io/badge/magpie-plugin-6366f1?style=flat-square)](https://usemagpie.ai/docs/zh/plugins)
 
 ```bash
@@ -65,7 +65,7 @@ flowchart LR
     I -->|按需拉起 / 健康探测| D
     D -->|北京时间排程 / 批量调度| G["全局唯一节流器<br/>(调用间隔 ≥ 1.0s)"]
     G -->|403 / 11140 立即冻结| WB["WorkBuddy 上游接口"]
-    D <-->|只读 + 原子回写| Auth["Magpie plugin-auth.json"]
+    D -->|只读 access| Auth["Magpie plugin-auth.json"]
 ```
 
 ---
@@ -129,9 +129,9 @@ magpie plugin add /path/to/magpie-workbuddy-tasks
 | **批量做任务** | 看板「批量做任务」 / `POST /api/run` / `workbuddy_tasks_run` | 完整流水线：`auto` 前置 → 批量接取（每批 20 个，复查补接）→ 逐个上报事件并轮询进度 → **进度到位才领奖**（未到位顺延下轮） |
 | **批量接任务 / 只领奖** | 看板按钮 / `POST /api/task/accept`、`claim` | 「接任务」仅接取 `canAccept` 任务不点亮；「只领奖」补领已完成任务（含部分未收录但已完成的任务） |
 | **任务级精准勾选** | 看板任务明细 / `codes` 参数 | 全局并集生效，按 `成长 / 小程序 / 活动` 命名空间隔离分发（活动任务格式 `<活动code>:<任务code>`），互不串味 |
-| **桌面任务链** | 成长腿自动处理 | `RichMeow_Chat`（6 条桌面会话事件）、`Buddy_App`（5 条 `buddyapp_*` 事件 + 指纹）、`Library_read`（Web 点击）均已自动化 |
+| **桌面任务链** | 成长腿自动处理 | `RichMeow_Chat`（6 条桌面会话事件）、`Buddy_App` / `Buddy_App_QQ` / `Buddy_APP_Click`（5 条 `buddyapp_*` 事件 + 指纹）、`Library_read`（Web 点击）均已自动化 |
 | **微信小程序链式任务** | 任务腿 `mp`（可单独排程） | 专属小程序埋点与指纹，覆盖 `Sequential_Tasks_1–6`、`school_season` 等；自动识别上游 `locked` / `unlock_at` 次日解锁状态，不强行接取（`Sequential_Tasks_7` 走 Web Playbook 双事件链） |
-| **运营活动任务** | 任务腿 `campaign` / `POST /api/campaign/run` | 走独立 `/portal/activity/*` 契约（如星巴克协作、记者节福利），经 `viewed` → 上报 → `claim` 并回读 `claimed_at` 校验；手机 App 专属任务只提示不伪造 |
+| **运营活动任务** | 任务腿 `campaign` / `POST /api/campaign/run` | 走独立 `/portal/activity/*` 契约（如星巴克协作、记者节福利），经 `viewed` → 上报 → `claim` 并回读 `claimed_at` 校验；命中 `HTTP 410 / code 12331`（活动未开始或已结束）时立即跳过该活动并在看板标注「已结束」，手机 App 专属任务只提示不伪造 |
 | **夜猫子任务** | 任务腿 `night` | `black_cat` 仅在 **北京时间 23:00–08:00** 上报（每天 1 次、累计 3 天）；01:00 暂缺时自动重试约 50s，白天诚实跳过 |
 
 ### 2. 连登、签到与伙伴养成
@@ -153,8 +153,8 @@ magpie plugin add /path/to/magpie-workbuddy-tasks
 
 - **凭据复用与原子回写**：读取 Magpie 根目录的 `plugin-auth.json`（仅认 `workbuddy` / `workbuddy#xxxxxxxx`）。若 Token 距过期不足 **5 分钟**，自动续期后以 `tmp + rename`（mode `600`）原子回写 6 个核心字段，**与社区对话插件共享同一对 Token，避免互踢下线**。
 - **两段式账号导入 / 导出**：
-  - **导出**（`GET /api/accounts/export`）：生成 Hub 同款 JSON（默认 `secrets=1` 含 Token，对外分享请务必加 `secrets=0`）。
-  - **导入**（`POST /api/accounts/import`）：先预览（`adds / updates / skips / rejects`），确认后智能合并写回 `plugin-auth.json` 并自动备份（跳过无 refresh 或会覆盖未过期新 Token 的旧项）。写回后在插件管理重开关一次即可生效。
+  - **导出**（`GET / POST /api/accounts/export`）：生成 Hub 同款 JSON；**`GET` 与默认请求均自动脱敏**（`GET` 传 `secrets=1` 返回 `405`），仅 `POST` 显式传 `{"secrets": true}` 才包含 Token。
+  - **导入**（`POST /api/accounts/import`）：先预览拿一次性 `previewToken`（`adds / updates / skips / rejects`），确认后凭 `previewToken` 智能合并写回 `plugin-auth.json` 并自动备份（跳过无 refresh 或会覆盖未过期新 Token 的旧项）。写回后在插件管理重开关一次即可生效。
 - **403 / 11140 风控冻结与手动恢复**：命中账号级风控立即停手并写入 `state/frozen.json`，后续批量、排程、签到与连登管家均自动跳过该账号，**绝不自动冷却重试**（防同设备连坐）。确认环境安全后可在看板点「恢复」或调用 `workbuddy_tasks_unfreeze` 解冻（良性业务 403 提示不会误冻结）。
 
 ---
@@ -165,7 +165,7 @@ magpie plugin add /path/to/magpie-workbuddy-tasks
 
 - **今日概览（Bento KPI）**：直观展示今日积分收益、今日能量、运行轮次。
 - **账号与任务工作台**：账号状态、凭据剩余天数、连登条（天数 / 补签卡 / 抽奖 / 档位奖励 / 28 天日历）、积分余额与「明细」弹窗、冻结红标与一键恢复。
-- **三组分类任务明细**：按 `成长任务 → 小程序任务 → 活动任务` 分组展示，**未完成置顶、已完成折叠沉底**，支持全选/半选与锁定任务提示。
+- **三组分类任务明细**：按 `成长任务 → 小程序任务 → 活动任务` 分组展示，**未完成置顶、已完成折叠沉底**，支持全选/半选、锁定任务提示及已结束活动标注（自动禁用勾选）。
 - **悬浮批量操作坞 & 控制台日志**：集中管理任务腿、自动领奖开关与快捷操作，实时滚动日志与全量尝试「历史记录」（区分 `手动` / `排程` 触发）。
 
 ### 边界清单：本插件刻意不做什么
@@ -189,20 +189,22 @@ magpie plugin add /path/to/magpie-workbuddy-tasks
 ### 北京时间（UTC+8）排程规则
 
 - **全链路统一 UTC+8**：小时窗口、夜猫子窗口（23:00–08:00）、每日活跃日界、积分到期均按北京时间计算，不受 Docker 容器 UTC 时区影响。
-- **默认完全静默**：首次安装后排程处于**停用**状态，且看板 4 条可排程腿（`mp` / `buddy` / `streak` / `travel`）窗口默认**全部留空（= 不排）**。
+- **默认完全静默**：首次安装后排程处于**停用**状态，看板 7 条可排程腿（`growth` / `mp` / `campaign` / `streak` / `buddy` / `travel` / `night`）窗口默认**全部留空（= 不排）**。
 - **按腿显式配置**：需手动开启排程开关并填入 `0–23` 整点小时；同一北京日同一窗口仅触发一次（`state/lastFired.json` 去重），有 Job 运行时自动让路。
-- **特殊腿约束**：**成长任务不在排程内**（仅手动或 MCP 工具触发）；**Buddy 盲盒会消耗能量**，需用户显式勾选或配置窗口才会执行。
+- **特殊腿约束**：**夜猫子仅在北京时间 `23:00–08:00` 有效**（推荐配 `1` 或 `23`，白天窗口会跳过）；**Buddy 盲盒会消耗能量**，**成长任务包含接取与上报**，均需显式勾选或配置窗口才会执行。
 
 ---
 
 ## 网络安全与隐私声明
 
 > [!CAUTION]
-> **免密钥端口边界提醒**
-> 看板与全部 HTTP API **无任何鉴权校验**。能访问守护进程端口的人即可触发任务、导出含 Token 的账号 JSON、写入 `plugin-auth.json` 或关闭守护进程。
+> **可选密码鉴权与安全防护说明**
+> 看板与本地接口默认无密码，可在看板右上角 **「设置」** 弹窗中按需开启访问密码（默认关闭），并结合网络边界与请求校验共同保护：
+> - **可选访问密码鉴权（云服务器 / 外网反代推荐开启）**：密码经 `scrypt` 随机加盐哈希保存在 `state/auth.json`（`0600`），登录签发 24 小时有效的 `HttpOnly` / `SameSite=Strict` 会话 Cookie（覆盖全部 API 与 SSE，连续 5 次错密锁定 60 秒）。忘记密码时删除状态目录中的 `auth.json` 并重启守护进程即可恢复无密码状态。
+> - **防 DNS Rebinding & CSRF**：全路由校验 `Host` 白名单（默认仅放行回环地址含 RFC 6761 `*.localhost`、局域网/容器纯 IP 及配置了 `dashboardUrl` / `MAGPIE_PUBLIC_URL` / `WB_ALLOWED_HOSTS` 的白名单域名）；全部写接口拦截跨站 `Origin` / `Sec-Fetch-Site` 与 `no-cors text/plain` 简单请求，禁止经 HTTP 修改上游 `host`，且 `GET` 导出永远脱敏。
 > - 默认仅绑定 `127.0.0.1:4390`（被占用时自动顺延最多 +9 或随机端口，以 `state/daemon.json` 为准）。
-> - **严禁将 `4390` 直接暴露到公网或不受信任的局域网**（如 Docker `-p 0.0.0.0:4390:4390`）。
-> - 跨机或 NAS 访问请务必使用 **SSH 端口转发**（以 SSH 本身作为鉴权边界）：
+> - **切勿在未开启密码保护时将 `4390` 暴露到公网或不受信任的局域网**（如 Docker `-p 0.0.0.0:4390:4390`）；若自建反代域名访问，请开启访问密码并将域名写入插件选项 `dashboardUrl` 或环境变量 `WB_ALLOWED_HOSTS`；如需自定义上游反代地址，请通过启动环境变量 `WB_GROWTH_BASE` / `WB_ALLOWED_UPSTREAM_HOSTS` 配置。
+> - 跨机或 NAS 访问同样推荐使用 **SSH 端口转发**：
 >
 > ```bash
 > ssh -L 4390:127.0.0.1:4390 <user>@<magpie-host>
@@ -220,12 +222,12 @@ magpie plugin add /path/to/magpie-workbuddy-tasks
 | 工具名 | 作用 | 常用参数 |
 | --- | --- | --- |
 | `workbuddy_tasks_status` | 查看账号、排程窗口、当前 Job 与今日收益一览 | — |
-| `workbuddy_tasks_run` | 启动一轮批量任务，立即返回 `jobId` | `uids?`, `legs?`, `claim?`, `codes?` |
+| `workbuddy_tasks_run` | 启动一轮批量任务，立即返回 `jobId` | `uids?`, `legs?`, `claim?`, `campaignApp?`, `codes?` |
 | `workbuddy_tasks_wait` | 轮询等待 Job 完成或超时（默认 45s，上限 50s） | `jobId` |
 | `workbuddy_tasks_list` | 查询指定账号的任务列表（状态 / 进度 / 奖励） | `uid` |
 | `workbuddy_tasks_claim` | 按 `uid` + `code` 领取单个已完成任务 | `uid`, `code` |
-| `workbuddy_tasks_streak` | 执行连登管家（补签 / 补偿 / 兑档 / 抽奖） | `uids?` |
-| `workbuddy_tasks_campaign` | 执行运营活动任务（补 `viewed` → 上报判据 → 领奖并回读 `claimed_at`） | `uids?` |
+| `workbuddy_tasks_streak` | 执行连登管家（补签 / 补偿 / 兑档 / 抽奖） | `uids?`, `campaignApp?` |
+| `workbuddy_tasks_campaign` | 执行运营活动任务（补 `viewed` → 上报判据 → 领奖并回读 `claimed_at`） | `uids?`, `campaignApp?` |
 | `workbuddy_tasks_unfreeze` | 手动解冻被 403 / 11140 冻结的账号 | `uid?` / `uids?` |
 
 ---
@@ -240,7 +242,11 @@ magpie plugin add /path/to/magpie-workbuddy-tasks
 | 方法与路径 | 说明 |
 | --- | --- |
 | `GET /` | 看板静态页（纯静态、同源无构建） |
-| `GET /api/hello` | 插件名称、版本与引擎就绪状态 |
+| `GET /api/hello` | 插件名称、版本、引擎就绪状态与密码鉴权标记 |
+| `GET /api/auth/status` | 查询密码鉴权开启状态与当前会话登录态 |
+| `POST /api/auth/login` | `{password}` 校验访问密码并签发 24 小时 `HttpOnly` 会话 Cookie |
+| `POST /api/auth/logout` | 退出登录、清除 Cookie 并即时作废当前会话 |
+| `POST /api/auth/config` | `{enabled, currentPassword?, newPassword?}` 开关密码鉴权或修改密码 |
 | `GET /api/state` | 全局快照：账号、任务、积分缓存、排程、Job、统计、服务地址与 `intlSkipped` |
 | `POST /api/run` | 启动批量 Job，支持 `{uids?, legs?, claim?, codes?}` |
 | `POST /api/stop` | 取消当前运行中的 Job |
@@ -249,10 +255,11 @@ magpie plugin add /path/to/magpie-workbuddy-tasks
 | `POST /api/checkin` | `{uids?}` 手动每日签到（返回 `claimed` / `done` / `pending` / `failed`） |
 | `GET /api/streak` | `?uid=<uid>&refresh=0\|1` 只读查询连登状态与全年日历（10 分钟缓存） |
 | `POST /api/streak/run` | `{uids?}` 运行连登管家 |
-| `POST /api/settings` | 更新排程开关、北京时间窗口、默认腿、领奖与间隔设置 |
+| `POST /api/settings` | 更新排程开关、北京时间窗口、默认腿、领奖与间隔设置（禁止修改上游 `host`） |
 | `POST /api/accounts` | 重新扫描 `plugin-auth.json` 并报告账号增删 |
-| `GET /api/accounts/export` | `?realm=cn\|intl&secrets=0\|1&uid=a,b&download=1` 导出账号 JSON |
-| `POST /api/accounts/import` | 预览 / `confirm:true` 两段式合并导入进 `plugin-auth.json` |
+| `GET /api/accounts/export` | `?realm=cn\|intl&uid=a,b&download=1` 导出脱敏账号 JSON（`secrets=1` 拒绝） |
+| `POST /api/accounts/export` | `{realm?, secrets?, uids?, download?}` 导出账号 JSON（默认脱敏，显式 `secrets:true` 含 Token） |
+| `POST /api/accounts/import` | 预览签发 `previewToken` / `confirm:true` 两段式合并导入进 `plugin-auth.json` |
 | `POST /api/account/toggle` | `{uid, tasksEnabled}` 切换账号参与任务开关 |
 | `POST /api/account/unfreeze` | `{uid}` 或 `{uids}` 解除 403 / 11140 冻结 |
 | `GET /api/credits` | `?uid=<uid>&refresh=0\|1` 查询积分余额与套餐包明细（10 分钟缓存） |
@@ -296,6 +303,7 @@ magpie plugin add /path/to/magpie-workbuddy-tasks
 | `accounts.json` / `tasks-accounts.json` | 按账号的参与任务开关覆盖与映射 |
 | `daemon.json` / `daemon.heartbeat` | 运行中守护进程的 PID、端口、Host、版本及心跳时间戳 |
 | `lastFired.json` | 排程去重账本（北京日期 + 小时窗口） |
+| `travel-relay.json` | 猫猫旅行自动接力状态账本（预计到达时间、随机延迟触发时刻与今日上限标记） |
 | `daily-activity.json` | 每日活跃幂等账本：`{uid: "YYYY-MM-DD"}` |
 | `credits.json` / `usage.json` / `streak.json` | 积分、用量与连登状态只读缓存（10 分钟 TTL） |
 | `frozen.json` | 403 / 11140 风控冻结台账（仅手动解冻接口可清除） |
@@ -304,22 +312,25 @@ magpie plugin add /path/to/magpie-workbuddy-tasks
 </details>
 
 <details>
-<summary>🛠️ 常见问题与故障排查（14 项）</summary>
+<summary>🛠️ 常见问题与故障排查（17 项）</summary>
 
 | 常见现象 | 原因与解决办法 |
 | --- | --- |
+| **账号提示「access token 已过期（tasks 不刷新）」跳过** | `0.4.13+` 实行单一刷新者策略（#20）：为防止与 `workbuddy-auth` 并发双花轮换 refresh token 触发 `12153 revoked` 整号撤销，本插件只读使用 `access`、绝不自行刷新。等待 Magpie 宿主（`workbuddy-auth`）自动续期后下一轮会自动恢复；若账号 refresh 本身已失效，请在 Magpie 中重新登录 |
 | **没有可参与任务的账号** | 仅识别国内版 `workbuddy` OAuth 个人账号（非企业版/国际版/API Key），且需开启「参与任务」。Docker 自定义路径可设环境变量 `MAGPIE_CONFIG_DIR=/config/magpie` 后重启并点击「重新扫描」 |
 | **「任务引擎不可用」/ 503** | `engine/*.mjs` 文件缺失或加载失败；补齐后在插件管理中关开一次 |
 | **触发风控限制（403 / 11140）** | 引擎已立即冻结该账号防连坐；确认网络/账号环境无异常后，在看板点击 **「恢复」** 或调 `POST /api/account/unfreeze` |
+| **活动任务报 `410 / 12331`** | 活动未开始或已结束：`0.4.2+` 会立即中止该活动并跳过后续上报与轮询，同时在看板标注「已结束」，其余未结束活动照常执行 |
+| **列表里的任务提示「不在任务表中，本轮跳过」** | 本地 `snapshots.json` 缓存仍保留旧任务而上游已下线（或另一账号勾选并集带入）；在对应账号行右侧点击 **「刷新快照」** 即可同步最新列表 |
 | **签到显示「处理中，可重试」** | 上游返回 `code=0` 但提示「请勿重复操作 / 系统繁忙」，插件不计为成功，可稍后再试 |
 | **任务显示「次日可接取」** | 小程序或 Web 任务（如 `Sequential_Tasks_7`）携带上游 `locked:true` 与 `unlock_at`，到解锁日再跑即可 |
-| **桌面端任务未完成** | 目前仅 `Buddy_App_QQ` 需真实桌面点击（看板提供深链）；`Buddy_App`、`RichMeow_Chat`、`Library_read` 均可自动完成 |
-| **排程到点未执行 / 跑错腿** | 检查排程总开关是否开启、窗口是否为**北京时间**、当天该窗口是否已触发过（`lastFired.json`），以及是否与运行中 Job 冲突（成长任务不参与排程） |
+| **桌面端任务未完成** | `Buddy_App_QQ`、`Buddy_App`、`Buddy_APP_Click`、`RichMeow_Chat`、`Library_read` 及 `Sequential_Tasks_7` 已支持桌面/Web 指纹自动完成；关注/视频号等人工社交任务（如 `wb_finder_follow`）需在微信端真实关注后，插件会自动同步订阅状态并领奖 |
+| **排程到点未执行 / 跑错腿** | 检查排程总开关是否开启、窗口是否为**北京时间**、当天该窗口是否已触发过（`lastFired.json`），以及是否与运行中 Job 冲突；夜猫子仅在北京时间 `23:00–08:00` 有效 |
 | **夜猫子显示「未下发，跳过」** | 当晚 23:00–08:00 上游未下发 `black_cat`（01:00 会自动重试约 50s），属正常跳过 |
 | **历史「触发」列显示手动** | 旧版历史记录不回溯；新版排程触发的新记录均正确显示「排程」 |
 | **积分显示「未查询」或刷新 409** | 批量 Job 运行期间会拒绝刷积分请求（`409`），等 Job 结束再刷新；若返回 `needRelogin:true` 请在 Magpie 重新扫码登录 |
 | **「供应商」里仍看到旧的未登录卡片** | 从极早期版本升级残留的宿主缓存；重启 Magpie 或备份后删除 `plugin-providers.json` / `providers-state.json` 中的 `workbuddy-tasks` 条目 |
-| **看板连不上 / 端口漂移** | 确认宿主已懒加载插件，或通过面板提示命令手动启动；实际端口以 `state/daemon.json` 为准，可在插件选项固定 `port` |
+| **看板连不上 / 端口漂移 / 重复进程** | 确认宿主已懒加载插件，或通过面板提示命令手动启动；实际端口与绑定地址以 `state/daemon.json` 为准，可在插件选项固定 `port`；`0.4.3+` 支持宿主重启保活与巡检自愈（#9），`0.4.12+` 修复非 `127.0.0.1` 监听地址（如 `172.18.0.1`）探活失效导致每 30 秒重复拉起守护进程的问题（#19）并增加巡检指数退避 |
 | **彻底停止 / 重启插件** | 在 Magpie「插件管理」中停用本插件，守护进程会在 10 秒内自动退出 |
 | **Docker / Windows 配置目录** | Docker 默认 `/config/magpie`；Windows 默认 `%USERPROFILE%\.config\magpie`（非 AppData），含空格路径注意加引号 |
 
@@ -344,7 +355,7 @@ magpie plugin add /path/to/magpie-workbuddy-tasks
 └── tests-e2e/         # 全链路集成测试（假上游 + 可注入时钟）
 ```
 
-运行完整测试套件（零真实网络请求，全量 **682** 个用例）：
+运行完整测试套件（零真实网络请求，全量 **758** 个用例）：
 
 ```bash
 npm test
@@ -359,6 +370,21 @@ npm test
 
 完整更新日志见 **[CHANGELOG.md](./CHANGELOG.md)**：
 
+- **0.4.15**（2026-12-23）：合入 PR #21 —— 宿主未提供 `@opencode-ai/plugin` 时自动回退为原生 JSON Schema 注册全部 8 个 MCP 工具；收敛 `plainSchema` / `plainArgs` / `importPluginSdk` 为非导出函数（统一挂 `_internal`）杜绝 Magpie `servers(mod)` 误调用，修正回退日志矛盾文案，并新增 `checkOptArrayArgs` 拦截非数组 `uids`/`legs`/`codes` 误传。
+- **0.4.14**（2026-12-16）：收录 `Buddy_APP_Click`（「体验 WorkBuddy 『发现应用』」），复用 `buddy5` 5.12.3 桌面 5 连埋点自动接取、点亮并领奖。
+- **0.4.13**（2026-12-14）：修复 `daemon.mjs` 与 `workbuddy-auth` 共用 `plugin-auth.json` 并发消耗同一把轮换 refresh token 触发 `12153 invalid_grant: refresh token revoked` 导致整号撤销的问题（#20）—— 实行单一刷新者策略，移除 `refreshHeaders`、将 `refreshAccount` 与 `saveRefresh` 收口为硬闸门、仅消费 `access` token（缺失/过期跳过等待宿主续期），并补充多账号长任务途中只读重读磁盘凭据以自动衔接 `workbuddy-auth` 续期。
+- **0.4.12**（2026-12-13）：修复配置非 `127.0.0.1` 监听地址时探活/双开复查/客户端硬编码 `127.0.0.1` 导致每 30 秒重复拉起守护进程直至 OOM 的问题（#19），并补齐 keep-alive 退场、巡检指数退避与超时子进程清理；同步解锁 `Buddy_App_QQ`、微信订阅状态同步、动态专家检索、连登补偿预检、可选 `campaignApp` 云端对话开关（默认关闭）及 `5.12.3` 客户端指纹与小程序 45s 节流。
+- **0.4.11**（2026-12-09）：新增可选访问密码鉴权（默认无密码，#18）— `daemon.mjs` 支持 `scrypt` 哈希存储 `state/auth.json`（`0600`）、24 小时 `HttpOnly` 会话 Cookie、防爆破限流与改密会话轮换；看板右上角原昼夜切换按钮升级为统一设置按钮，弹窗内集成昼夜显示切换与密码开关/设置/锁定退出，并新增全屏密码锁屏层；忘记密码重置指引放在 Magpie 插件入口页。
+- **0.4.10**（2026-12-07）：修复 Magpie Windows 桌面端（Wails v3 / WebView2）经 `wails.localhost` 打开看板触发 403 Host 白名单拦截的问题（#17）— `daemon.mjs` 按 RFC 6761 将合法 `*.localhost` 纳入回环判定（仍严格拒绝 `localhost.evil.com` / `notlocalhost` / `.localhost` 等伪装串），`page/app.js` 同步识别 `*.localhost` 并将入口卡推导的看板地址归一为 `http://127.0.0.1:<port>`。
+- **0.4.9**（2026-12-06）：**安全加固** — 新增全路由 `Host` 白名单防 DNS Rebinding、写接口全量 CSRF 守卫（`Origin` / `Sec-Fetch-Site` / 禁止 `no-cors text/plain` / 拒绝 `OPTIONS` 预检）、`X-Frame-Options` / `CSP` 等安全响应头；禁止经 HTTP `POST /api/settings` 改写上游 `host` 并在引擎出口校核官方上游白名单；`/api/accounts/export` 改为默认脱敏（含凭据迁至 `POST`），`/api/accounts/import` 确认写盘强制一次性 `previewToken`。
+- **0.4.8**（2026-12-01）：看板排程小时窗口补全全部 7 条腿并收拢为「常用 4 项（`小程序` / `连登` / `旅行` / `夜猫子`）+ 按需折叠 3 项（`成长` / `活动` / `盲盒`）」，支持留空清除历史残留窗口并在非 `23:00–08:00` 时给出提示（#16）。
+- **0.4.7**（2026-12-01）：修复猫猫旅行自动接力在中途开启时未补探在途/待领猫猫及跨北京零点被清理的问题，看板补充接力 SSE 通知与跨天时间展示，并优化排程小时窗口格式提示（如 `9,21`，#15）。
+- **0.4.6**（2026-11-30）：看板「实时进度」空态新增 Chrome 离线恐龙风格 1-bit 像素小猫跑酷小游戏（透明融入面板、支持跳跃/下蹲/昼夜循环/最高分与 8-bit 音效持久化，轮询不重置对局、任务启动自动卸载，并支持结束后「返回空闲」）。
+- **0.4.5**（2026-11-30）：空跑/未下发/零能量任务步不再虚报 `ok` /「完成」，统一落 `skip` 并兼容 `task_code || code` 兜底（#13）；放开 `growth` 可选小时排程（默认 `[]`）；排程「运行默认」更名为「运行设置」并新增默认关闭的「猫猫旅行自动接力」（领奖同轮续派 + `arrive_at` 随机 1–5 分钟延迟自动循环至每日上限，#14）。
+- **0.4.4**（2026-11-28）：修复猫猫旅行 `travel/claim` 返回 HTTP 403 `no unclaimed travel` 时被误判为风控并永久冻结账号的问题（#10 / PR #11 by `@WW-shan`）；看板右上角主题按钮左侧新增 GitHub 项目主页快捷按钮。
+- **0.4.3**（2026-11-27）：修复 Magpie 宿主重启或其它插件自动更新时旧宿主退出误关共享守护进程导致看板长时间不可用的问题（#9）；新增 `/api/shutdown?pid=` 校验、启动 PID 对齐、跨版本平滑替换与宿主 30 秒看门狗自愈。
+- **0.4.2**（2026-11-27）：修复活动已结束/未开始返回 `HTTP 410 / code 12331` 时未提前中止仍继续上报与长时间轮询的问题（#8），看板同步标注「已结束」并禁用勾选；优化陈旧快照跳过提示文案并放宽 `finalizeJob` 收尾刷新预算与账号上限。
+- **0.4.1**（2026-11-23）：签到收益归位至「今日积分」（并读 `plugin-checkin.json` 与手签历史按账号取较大值去重，#7）、`checkin` 腿名展示、README 补充自动签到开关说明及账本读盘签名缓存。
 - **0.4.0**（2026-11-17）：**界面优化版** — 看板升级为 Bento 今日概览卡片、悬浮毛玻璃批量操作坞与控制台风格日志壳，统一入口卡排版与交互反馈，并修复用量明细切窗口竞态；纯 UI 升级，引擎与接口与 0.3.9 完全一致。
 - **0.3.9**（2026-11-16）：对齐真机口径修复（兑换奖励 `*_granted` 字段、按月最近断点补签、连登日历脏数据防线、良性 403 不误冻结、开盲盒不覆盖在途旅行），新增按北京日/模型聚合的用量明细（`/api/usage`）与签到双拼法/双域兜底。
 - **0.3.8**（2026-11-15）：修复守护进程端口不再从残留 `daemon.json` 继承的问题（#5），新增插件选项 `port`。
@@ -385,6 +411,7 @@ npm test
 - 小程序链式任务埋点协议与任务链设计参考 [L0NE-6/WorkBuddy-Daily](https://github.com/L0NE-6/WorkBuddy-Daily)（MIT）。
 - 签到主路径业务 403 语义、补签规则、猫猫旅行与 Buddy 盲盒安全生命周期参考 [88lin/workbuddy-auto-signin](https://github.com/88lin/workbuddy-auto-signin)（MIT）。
 - [babygoton/WorkDaddy](https://github.com/babygoton/WorkDaddy)（AGPL-3.0）仅用于行为对照与事实取证，**未采用其任何代码**。
+- 看板「实时进度」空态小猫跑酷游戏的方块像素小猫形象视觉灵感源自 [RMvdesi/obsidian-prism](https://github.com/RMvdesi/obsidian-prism)（GPL-3.0）中的 Gemini 桌宠小猫，像素矩阵与游戏逻辑为本仓库独立净室原创实现，**未采用其任何代码**。
 - Magpie 插件 API 与沙箱规范来自 [usemagpie.ai](https://usemagpie.ai/docs/zh/plugins)，账号登录态由 `@magpie-community/opencode-workbuddy-auth` 提供。
 
 > 本项目为社区开源插件，与 WorkBuddy / CodeBuddy（腾讯）及 Magpie 官方均无任何隶属关系。

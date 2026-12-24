@@ -8,10 +8,10 @@ Switch the **User-Agent (and companion identity headers) that [magpie](https://g
 
 magpie has two upstream paths, and this plugin covers both:
 
-1. **Native providers** (API-key entries in `providers.json`, e.g. relay stations — fetched by magpie's Go side): on every switch the plugin writes the resolved headers into each provider's `headers` field. After an actual file change, it sends the Magpie host's existing cache invalidation event through the host protocol, without modifying sign-ins or restarting the host. The switch response waits for the notification to flush. This also applies to `off`; unchanged headers send no notification. When running outside the recognized Magpie host, it falls back to updating the `plugins.json` timestamp without changing its contents. Model-specific headers and client headers explicitly selected by `passHeaders` can take precedence. Header names are matched case-insensitively. Switching to `off` restores overwritten values while the current value still matches what the plugin wrote; later manual edits are preserved. Older key-only bookkeeping cannot recover values overwritten before this repair.
-2. **Plugin-host providers** (declared by plugins such as `opencode-zcode-auth`): rewritten per request through the `chat.headers` hook, which wins over every other header source.
+1. **Native providers** (API-key entries in `providers.json`, e.g. relay stations — fetched by magpie's Go side): on every switch the plugin writes the resolved headers into each provider's `headers` field. Model-specific headers and client headers explicitly selected by `passHeaders` can take precedence. Header names are matched case-insensitively. Switching to `off` restores overwritten values immediately while the current value still matches what the plugin wrote; later manual edits are preserved. Restoring on plugin exit/disable is best-effort (a force-kill after timeout or a crash skips exit handlers, leaving headers until switched to `off` or cleaned manually).
+2. **Plugin-host providers** (declared by other plugins such as `kiro`, `cursor`, `opencode-go`, or `opencode-zcode-auth`): untouched by the global profile; rewritten per request through the `chat.headers` hook only when explicitly named in `providerOverrides`, which wins over every other header source.
 
-A third field completes the picture: while the effective profile is `claude-code` (or pi's anthropic form), the plugin writes Claude Code's `metadata.user_id` into each **Messages-wire provider's `extraBody`** in `providers.json`, and magpie merges it into the body itself as the request goes out. Since 1.8.8, its encoding follows the effective User-Agent: `claude-cli/2.1.78` and newer use a JSON string containing `device_id`, `account_uuid`, and `session_id`; older versions keep the legacy `user_..._account_..._session_...` string. Version pins and per-provider overrides keep the same identity components when switching formats. The device/account base is persisted beside the config; the session UUID rotates on host restart or after a four-hour window. Client-sent metadata and manually configured identities are preserved. Turn injection off in the web UI's Provider settings (`injectMetadata`).
+A third field completes the picture: while the effective profile is `claude-code` (or pi's anthropic form), the plugin writes Claude Code's `metadata.user_id` into each **Messages-wire provider's `extraBody`** in `providers.json`, and while the effective profile is `codex`, it writes Codex CLI's `client_metadata` (`x-codex-installation-id`, `session_id`, `thread_id`, `x-codex-window-id`) into each **Responses-wire provider's `extraBody`**; magpie merges them into the body itself as the request goes out. Since 1.8.8, Claude Code's `user_id` encoding follows the effective User-Agent: `claude-cli/2.1.78` and newer use a JSON string containing `device_id`, `account_uuid`, and `session_id`; older versions keep the legacy `user_..._account_..._session_...` string. Version pins and per-provider overrides keep the same identity components when switching formats. The device/account base is persisted beside the config; the session UUID rotates on host restart or after a four-hour window. Client-sent metadata and manually configured identities are preserved. Turn injection off in the web UI's Provider settings (`injectMetadata`).
 
 ### Claude Code billing block (1.9.0)
 
@@ -26,6 +26,13 @@ Since **1.9.1**, this transport also handles `This model does not support assist
 Since **1.9.3**, this transport also supplements missing Claude Code Anthropic companion headers (merging `anthropic-beta` and filling in `anthropic-version`, `anthropic-dangerous-direct-browser-access`, `X-Stainless-*`, and `X-App`) on the final Anthropic wire for mixed or non-`anthropic`-wire providers, without leaking them to OpenAI/Responses endpoints.
 
 Strict relays may impose further prompt, session or request requirements. The [issue #3](https://github.com/x1051445024/magpie-ua-switcher/issues/3) reporter confirmed that 1.9.0 fixed model tests and initial Pi requests. The new prefill fallback passed isolated real Magpie tests; longer conversations against the reporter's relay still need confirmation.
+
+### Codex multi-account isolation (1.9.7)
+
+Some Codex relays (`codex_access_restricted`) bind or rate-limit accounts by `x-codex-installation-id` and session/thread IDs: sharing one global installation/session fingerprint across two accounts can trigger `403 codex_access_restricted` on the second account.
+
+- **Separate providers (default, no loopback needed)**: Since 1.9.7, when the `codex` profile is active, each Responses-wire provider derives its own deterministic `x-codex-installation-id`, `session-id`, `thread-id`, `x-codex-window-id`, and `extraBody.client_metadata` from its configured `key` (or `provider:<id>` when keyless), using the persisted local `sessionIds` seed. Adding a second account as a second provider (or changing a provider's `key`) automatically gives it an independent Codex identity.
+- **Single provider with multiple keys (`codexIdentity: true`)**: When one provider holds multiple keys (`keys[]` pool in Magpie), static `headers` and `extraBody` cannot change per request on their own. Enable **Codex 多账号身份隔离（本地转发）** (`codexIdentity: true`, off by default) in the Web UI while `profile` / override is `codex` and the provider proxy is **direct** (same proxy restrictions as `claudeBilling`). The loopback transport (`/_ua_codex/<token>/...`) inspects the outgoing `Authorization: Bearer` / `x-api-key` credential per request, derives an isolated installation/session/thread/window ID per key, generates a fresh `x-client-request-id`, rewrites plugin-owned `extraBody.client_metadata` on `/responses` (preserving foreign/manually edited `client_metadata` and skipping when `injectMetadata: false`), and—since 1.9.10—automatically retries once with `reasoning.effort: "xhigh"` (or `reasoning_effort: "xhigh"`) and a fresh `x-client-request-id` if the relay rejects `"max"` reasoning with `503 codex_model_price_not_configured` or an explicit `400`/`422` `max` reasoning refusal (without altering `model` or non-matching requests).
 
 Until 1.8.0 this same field came from a **gateway hook** (`hooks.mjs`, declared through `package.json`'s `magpie.hooks`). That hook is gone, and installing an older version on a small box is what fills memory: declaring one makes magpie copy *every* agent request body — the whole history, the system prompt, the tool schemas — across an RPC into its Bun plugin host, deep-clone it there, and re-serialize it for the tamper checks, on every request, including the ones the hook then left alone. See [CHANGELOG](CHANGELOG.md) 1.8.0.
 
@@ -73,35 +80,35 @@ magpie plugin add ./magpie-ua-switcher
 **curl**:
 
 ```bash
-curl http://127.0.0.1:3426/set/codex        # Codex CLI
-curl http://127.0.0.1:3426/set/claude-code  # Claude Code
-curl http://127.0.0.1:3426/set/pi           # pi (dual identity, auto by protocol)
-curl http://127.0.0.1:3426/set/zcode        # ZCode client
-curl http://127.0.0.1:3426/set/opencode     # opencode (Bun runtime UA + session headers)
-curl http://127.0.0.1:3426/set/antigravity  # Antigravity Hub
-curl http://127.0.0.1:3426/set/off          # off — magpie's default UA
-curl http://127.0.0.1:3426/state            # current state
+curl -X POST -H "Content-Type: application/json" http://127.0.0.1:3426/set/codex        # Codex CLI
+curl -X POST -H "Content-Type: application/json" http://127.0.0.1:3426/set/claude-code  # Claude Code
+curl -X POST -H "Content-Type: application/json" http://127.0.0.1:3426/set/pi           # pi (dual identity, auto by protocol)
+curl -X POST -H "Content-Type: application/json" http://127.0.0.1:3426/set/zcode        # ZCode client
+curl -X POST -H "Content-Type: application/json" http://127.0.0.1:3426/set/opencode     # opencode (OpenCode v2 CLI UA + session headers)
+curl -X POST -H "Content-Type: application/json" http://127.0.0.1:3426/set/antigravity  # Antigravity Hub
+curl -X POST -H "Content-Type: application/json" http://127.0.0.1:3426/set/off          # off — stop rewriting (requests still pass through plugin/middleware)
+curl http://127.0.0.1:3426/state                                                        # current state
 curl -X POST http://127.0.0.1:3426/config -H "content-type: application/json" \
-  -d '{"excludeProviders":["zcode"],"versions":{"codex":"0.170.0"}}'  # scripted edits
+  -d '{"excludeProviders":["zcode"],"versions":{"codex":"0.170.0"}}'                   # scripted edits
 ```
 
 **Config file**: edit `~/.config/magpie/ua-switcher.json` (`/config/magpie/ua-switcher.json` in magpie's Docker image; see [Where the files are](#where-the-files-are)); the next request through the gateway picks it up.
 
 ## Built-in profiles
 
-The OS segment of codex/pi/antigravity UAs is generated from the machine the plugin runs on, matching what the real clients do. Versions resolve in layers: **built-in defaults < the local Antigravity install (antigravity only) < values fetched from npm < a hand pin in the config's `versions` field**. `antigravity` is probed from the local install's `app.asar` root `package.json` (the same value the running language server gets as `--override_ide_version`); `bun` (opencode's runtime UA) and `antigravity` are never fetched from npm — the Bun version exists only inside opencode's compiled binary, and Antigravity ships no npm package. The npm layer refreshes itself in the background (on plugin load, then at most every `updateEveryHours`) for the clients whose npm package *is* their version — codex (`@openai/codex`) and claude-code (`@anthropic-ai/claude-code`) — trying npmjs.org first with npmmirror.com as fallback (plus your `registry`, if set). On change the UAs in `providers.json` are rewritten immediately. aiSdk, pi and zcode are never auto-fetched: aiSdk is a dependency ZCode bundles internally (npm's latest would assemble a UA the real client never sent), and pi/zcode ship no package to read — bump the built-in or pin one: `"versions": {"zcode": "3.99.0"}`. The web page has a "check for updates" button; `curl -X POST http://127.0.0.1:3426/versions/refresh` forces a fetch and `curl http://127.0.0.1:3426/versions` shows each version and where it came from (builtin / fetched / pinned). A whole profile can also be overridden per machine through the config's `profiles` field.
+The OS segment of codex/pi/antigravity UAs is generated from the machine the plugin runs on, matching what the real clients do. Versions resolve in layers: **built-in defaults < the local Antigravity install (antigravity only) < values fetched from npm < a hand pin in the config's `versions` field**. `antigravity` is probed from the local install's `app.asar` root `package.json` (the same value the running language server gets as `--override_ide_version`) and ships no npm package. The npm layer refreshes itself in the background (on plugin load, then at most every `updateEveryHours`) for clients backed by official npm packages — `codex` (`@openai/codex`), `claude-code` (`@anthropic-ai/claude-code`), `pi` (`@earendil-works/pi-ai`), `piClaude` (extracted from `@earendil-works/pi-ai`'s `dist/api/anthropic-messages.js`, falling back to built-in), and `opencode` (`@opencode/cli`) — trying npmjs.org first with npmmirror.com as fallback (plus your `registry`, if set). On change the UAs in `providers.json` are rewritten immediately. `zcode` and `aiSdk` are never auto-fetched: `aiSdk` is a dependency ZCode bundles internally (npm's latest would assemble a UA the real client never sent), and `zcode` ships no public npm package — bump the built-in or pin one: `"versions": {"zcode": "3.99.0"}`. The web page has a "check for updates" button; `curl -X POST http://127.0.0.1:3426/versions/refresh` forces a fetch and `curl http://127.0.0.1:3426/versions` shows each version and where it came from (builtin / fetched / pinned). A whole profile can also be overridden per machine through the config's `profiles` field.
 
 | id | User-Agent | companion headers |
 |---|---|---|
-| `codex` | `codex_cli_rs/0.164.0 (Windows 10.0.19045; x86_64) WindowsTerminal` | `originator: codex_cli_rs`, session fingerprint `x-codex-window-id` and `session-id` (UUID, satisfies Sub2API `codex_cli_only` engine fingerprint gate); on the responses wire also `OpenAI-Beta: responses=experimental` |
+| `codex` | `codex_cli_rs/0.174.0 (Windows 10.0.19045; x86_64) WindowsTerminal` | `originator: codex_cli_rs`, `version`, `x-codex-installation-id`, `x-codex-window-id` (`<uuid>:0`), `session-id`, `thread-id`, `x-client-request-id` (derived deterministically per provider/key); on the responses wire also `OpenAI-Beta: responses=experimental` and `extraBody.client_metadata` |
 | `claude-code` | `claude-cli/2.1.310 (external, cli)` | `X-App: cli`; on anthropic also `anthropic-version`, `anthropic-beta: claude-code-20250219,…`, full `X-Stainless-*` set |
-| `pi` | anthropic endpoints: `claude-cli/2.1.75`; responses endpoints: `pi (win32 10.0.19045; x64)` | exactly what the real pi client sends, picked per protocol |
-| `zcode` | `ZCode/3.16.3 ai-sdk/anthropic/3.0.81` | `HTTP-Referer`, `X-ZCode-*`, `X-Device-Mid` (read from the local device id when present) |
-| `opencode` | `Bun/1.4.4` (the real client sends no custom UA — the Bun runtime default rides along) | `HTTP-Referer: https://opencode.ai/`, `X-Title`/`X-Source: opencode`, session trio `x-opencode-session-id`/`X-Session-Id`/`x-session-affinity` (`ses_<64hex>`, persisted across host reloads) |
+| `pi` | anthropic endpoints: `claude-cli/2.1.322`; responses/default endpoints: `pi/1.7.0 (win32; node/v22.14.0; x64)` | matches real `@earendil-works/pi-ai` stealth/native behavior per protocol (`piClaude` synced from `anthropic-messages.js`) |
+| `zcode` | `ZCode/3.16.3 ai-sdk/anthropic/3.0.81` | `HTTP-Referer`, `X-ZCode-*` |
+| `opencode` | `opencode/latest/2.4.2/cli` | `HTTP-Referer: https://opencode.ai/`, `X-Title`/`X-Source: opencode`, v2 session headers `x-opencode-session-id`/`x-opencode-session`/`x-opencode-client`/`X-Session-Id`/`x-session-affinity` (`ses_<64hex>`, persisted across host reloads) |
 | `antigravity` | `antigravity/hub/2.26.0 (aidev_client; os_type=windows; arch=amd64)` | none (the real Hub sends only its UA); `; cl=…` only for known builds |
-| `off` | no rewrite | magpie's default behavior |
+| `off` | no rewrite | stops rewriting UA/headers/metadata and restores Magpie defaults; requests still traverse the plugin and `schema.middleware.mjs` unless disabled in Magpie plugin settings |
 
-## Configuration `~/.config/magpie/ua-switcher.json`
+## Configuration (`ua-switcher.json`)
 
 ```json
 {
@@ -121,17 +128,23 @@ The OS segment of codex/pi/antigravity UAs is generated from the machine the plu
 
 - `profile` — the global profile (what the web page and curl change).
 - `excludeProviders` — providers never rewritten. `zcode` is excluded by default: Z.ai requires the ZCode client identity (its free Start Plan answers 405 otherwise).
-- `providerOverrides` — per-provider overrides, e.g. `{"newapi": "codex"}`.
+- `providerOverrides` — per-provider overrides, e.g. `{"newapi": "codex"}` (also required to rewrite plugin-host providers via `chat.headers`).
 - `port` — web listener port. Managed installs synchronize it from Magpie plugin `options.port`, defaulting to 3426; reload after changing the plugin option. Standalone use reads this field directly.
 - `log` — `change` (default, one line when the effective profile changes) | `always` | `off`.
 - `selfcheck` — self-test mode, see below.
 - `autoVersions` / `updateEveryHours` / `registry` — the npm auto-update: on/off, fetch interval in hours, an extra registry tried first.
 - `versions` — hand pins, e.g. `{"codex": "0.170.0"}`; always beats a fetched value.
-- `injectMetadata` — default true. Write Claude Code's `metadata.user_id` as `extraBody` on the Messages providers of a Claude Code profile; off removes what the plugin wrote and touches nothing else.
+- `injectMetadata` — default true. Write Claude Code's `metadata.user_id` on Messages providers and Codex CLI's `client_metadata` on Responses providers as `extraBody`; off removes what the plugin wrote and touches nothing else.
 - `claudeBilling` — default false. Enable final-wire loopback forwarding for supported native Claude Messages providers; the Web UI shows affected providers and unsupported network settings.
+- `codexIdentity` — default false. Enable per-API-key loopback isolation for supported native Codex Responses providers (`direct` proxy required); isolates `x-codex-installation-id`, session/thread/window IDs, `x-client-request-id`, and `client_metadata` across keys sharing one provider, and automatically retries once with `reasoning.effort: "xhigh"` on `503 codex_model_price_not_configured` or explicit `max` reasoning refusals.
+- `overwriteUserHeaders` — default `false`. Global profile switches skip providers that already define colliding user headers (such as a custom `User-Agent`), unless overridden per provider in `providerOverrides` or this option is enabled.
 - `profiles` — custom profiles, merged over the built-ins. Single form: `{ "label", "ua", "headers": { "any": {}, "anthropic": {}, "openai": {} } }`; per-protocol forms: `forms: { anthropic, openai, default }`.
-- `applied` / `appliedHeaders` / `appliedMeta` / `appliedBilling` — internal bookkeeping of original/written headers, metadata and forwarding URLs in `providers.json`; don't edit by hand or restore an older ledger while keeping newer provider configuration.
-- `sessionIds` — internal Codex and opencode session identifiers, persisted so host reloads do not regenerate headers and trigger repeated reloads.
+- `applied` / `appliedHeaders` / `appliedMeta` / `appliedBilling` / `appliedCodex` — internal bookkeeping of original/written headers, metadata and forwarding URLs in `providers.json`; don't edit by hand or restore an older ledger while keeping newer provider configuration.
+- `sessionIds` — internal Codex (`codex`, `codexInstallation`, also used as the local seed for per-provider/per-key identity derivation) and opencode (`opencode`) identifiers, persisted so host reloads do not regenerate headers/metadata and trigger repeated reloads.
+
+### Network access
+
+When `autoVersions` is `true` (default), the plugin sends `GET` requests at most once every `updateEveryHours` (default `24`) to `https://registry.npmjs.org` (falling back to `https://registry.npmmirror.com`) to check the latest versions for `@openai/codex`, `@anthropic-ai/claude-code`, `@earendil-works/pi-ai`, and `@opencode/cli`. Set `"autoVersions": false` in `ua-switcher.json` (or disable it via `/config`) to turn off outbound requests, or set `"registry"` to point to a custom mirror.
 
 ### Where the files are
 
