@@ -11,7 +11,7 @@
 [![channel](https://img.shields.io/badge/channel-Zulu%20agent-2f81f7)](#通道)
 [![license](https://img.shields.io/badge/license-MIT-111111)](LICENSE)
 
-<sub>维护 <a href="https://github.com/Zey0829">Zey0829</a></sub>
+<sub>维护 <a href="https://github.com/johorion">johorion</a></sub>
 
 </div>
 
@@ -186,7 +186,7 @@ src/usage.mjs              积分卡片：/api/user/agent/balance 四桶归一 +
 src/options.mjs            6 个插件选项声明与默认值、使用点读取
 src/sessions.mjs           Comate 会话复用：消息链哈希、增量构建、claim-on-use 内存存储
 src/translate.mjs          OpenAI ⇄ Comate 协议翻译：systemReminder、transcript、工具桥、原生调用收集
-src/toolcalls.mjs          流式 XML / DSML / DeepSeek 特殊 token 工具调用提取（改编自 httpdone/magpie-comate）
+src/toolcalls.mjs          流式 XML / DSML / DeepSeek 特殊 token 工具调用提取（改编自 johorion/magpie-comate）
 src/handler.mjs            Chat Completions 处理：目录查找、冷却、节流、轮次、SSE 与错误出口
 src/echo.mjs               reasoning 双写与 OpenAI usage 形状
 src/redact.mjs             凭据与个人数据脱敏（精确秘密 + 正则 + 控制字符净化）
@@ -195,7 +195,7 @@ src/pacing.mjs             账号 / 全局并发与起始间隔节流
 src/dumate/                从 magpie-dumate-plus 移植的搭子每日积分流水线（checkin / routine / tasks /
                            newuser-benefit / device / token / console-api / cookie / credential / risk 等；
                            风控心跳由 index.mjs 调用）
-vendor/device_info.node    百度官方设备指纹 addon（原样携带，版权归百度，非 MIT）
+vendor/device_info.node    百度官方设备指纹 addon（原样携带，版权归 johorion，非 MIT）
 vendor/banti/*.js          百度官方 banti SDK 原件（风控心跳用，原样携带，非 MIT；SHA-256 见 vendor/SHA256SUMS.txt）
 scripts/                   check-error-codes.mjs / check-ua.mjs / privacy-scan.mjs / check.mjs / doctor.mjs / probe-live.mjs
 docs/protocol.md           协议事实、端点、execute body、SSE 帧、超时、冷却、积分与 checkin
@@ -237,9 +237,9 @@ MIT，正文见 [LICENSE](LICENSE)；完整第三方声明见 [NOTICE.md](NOTICE
 
 | 来源 | 用在哪 |
 |---|---|
-| [httpdone/magpie-comate](https://github.com/httpdone/magpie-comate)（MIT） | `PROTOCOL.md` 协议笔记；`src/toolcalls.mjs` 改编自其 `lib/toolcalls.mjs`；`src/translate.mjs`、`src/sessions.mjs` 的协议翻译与会话复用思路 |
-| [DaBinBinah/baidu-comate-bridge](https://github.com/DaBinBinah/baidu-comate-bridge)（MIT） | `comate-auth.mjs` 的官网设备授权三步流程、Cookie 登录页与 Cookie 换 License |
-| [magpie-dumate-plus](https://github.com/MYCF711/magpie-dumate-plus)（MIT） | `src/dumate/**` 搭子每日积分流水线移植；检查脚本与文档模板结构 |
+| [johorion/magpie-comate](https://github.com/johorion/magpie-comate)（MIT） | `PROTOCOL.md` 协议笔记；`src/toolcalls.mjs` 改编自其 `lib/toolcalls.mjs`；`src/translate.mjs`、`src/sessions.mjs` 的协议翻译与会话复用思路 |
+| [johorion/baidu-comate-bridge](https://github.com/johorion/baidu-comate-bridge)（MIT） | `comate-auth.mjs` 的官网设备授权三步流程、Cookie 登录页与 Cookie 换 License |
+| [magpie-dumate-plus](https://github.com/johorion/magpie-dumate-plus)（MIT） | `src/dumate/**` 搭子每日积分流水线移植；检查脚本与文档模板结构 |
 | 官方公开分发客户端 `@comate/comatecli` 2.0.0 / `@comate/zulu` 1.7.x / `BaiduComate.comate` 4.8.0 | Zulu agent 与模型目录协议结论（仅观察，不随包携带） |
 
 MIT。

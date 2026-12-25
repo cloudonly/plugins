@@ -11,7 +11,7 @@
 [![models](https://img.shields.io/badge/models-catalog-6ea8fe)](#模型目录)
 [![license](https://img.shields.io/badge/license-MIT-111111)](LICENSE)
 
-<sub>公开仓库 · 基于 <code>magpie-provider-Zey/magpie-design</code> 0.3.7 基线维护 · 原作者 <a href="https://github.com/Zey0829">Zey0829</a></sub>
+<sub>公开仓库 · 由 <a href="https://github.com/johorion">johorion</a> 维护</sub>
 
 </div>
 
@@ -209,7 +209,7 @@ magpie plugin add github:Johorion/magpie-design
 magpie plugin login ddesign
 ```
 
-仓库已公开，可直接按上面的命令安装。项目基于 magpie-provider-Zey/magpie-design 0.3.7 基线维护，原作者 Zey0829。
+仓库已公开，可直接按上面的命令安装。本项目由 johorion 维护。
 
 ```bash
 node --test "tests/*.test.mjs"   # 离线测试
@@ -269,9 +269,9 @@ NOTICE.md / CHANGELOG.md    来源记录 / 变更记录
 - **签到**：默认只领每日签到；其余任务需 `checkinClaimTasks` 或 `DDESIGN_CHECKIN_CLAIM_TASKS` 开关；captcha 如实报告不代解。
 - **导出账号**：默认导出明文凭据到 `~/Downloads`（二次确认、`0600`、Windows ACL 提示）；可用 `exportRedact` 或 `DDESIGN_EXPORT_REDACT=1` 导出脱敏副本。
 - **登录**：只支持浏览器 Cookie 登录，没有 API Key 或令牌登录，也没有自动续期；Cookie 失效要重新走浏览器登录。
-- **基线与补丁**：仓库基于 `baijiu666/magpie-design` 0.3.7 基线维护；本地补丁集与干净基线由项目内部台账保存（不在仓库内）。
+- **基线与补丁**：本项目由 johorion 维护；本地补丁集与干净基线由项目内部台账保存（不在仓库内）。
 - 细节见 `docs/protocol.md` 与 `docs/parity.md`。
 
-## 许可与来源
+## 许可与归属
 
-MIT，见 [LICENSE](LICENSE)；修改与来源见 [NOTICE.md](NOTICE.md)。变更记录见 [CHANGELOG.md](CHANGELOG.md)。
+MIT，见 [LICENSE](LICENSE)；项目归属见 [NOTICE.md](NOTICE.md)。变更记录见 [CHANGELOG.md](CHANGELOG.md)。

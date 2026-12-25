@@ -144,4 +144,4 @@ DCLAW_MODEL_API_KEY=<原生Key> node scripts/live-probe.mjs --rounds 3
 
 ## 许可
 
-插件代码 MIT。DClaw 的名称、图标与服务归原厂商所有；本插件不是官方发布物。完整声明见 [`NOTICE.md`](./NOTICE.md)。
+插件代码 MIT，版权与署名归 johorion。完整声明见 [`NOTICE.md`](./NOTICE.md)。

@@ -8,7 +8,7 @@ Open Design 中国站（[opendesign.cn](https://opendesign.cn/)）as its own pro
 
 ## Install
 
-- magpie: **Plugins → Discover → Unofficial (GitHub)**, search `opendesign中国站` / `opendesign` — once magpie's community catalogue (`tagged.json`) has picked this repository up — or install it right away with
+- magpie: **Plugins → Discover → Unofficial (GitHub)**, search `opendesign中国站` / `opendesign`, or install it from the command line:
   `magpie plugin add github:sryimnoob123/magpie-opendesign-cn`.
 - It provides only `opendesign-cn`; the official `opendesign` plugin (international site) can stay installed beside it.
 - OpenCode 1.x/2.x can load the package (`main` = `opencode.mjs`, `exports['.']` = `opencode2.mjs`). It has no runtime dependencies.
