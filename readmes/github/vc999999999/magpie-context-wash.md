@@ -7,12 +7,12 @@ A zero-dependency Magpie gateway middleware that deterministically strips refusa
 ## What it does
 
 - **Zero-touch passthrough**: Returns `undefined` when no refusal turns exist in history.
-- **Refusal cleanup**: Strips short Chinese/English refusal replies as well as explicit OpenAI `refusal` fields and `{ type: "refusal" }` content blocks. Long replies (> 600 chars) containing an incidental disclaimer are left untouched.
+- **Refusal cleanup**: Strips short Chinese/English refusal replies as well as explicit OpenAI `refusal` fields and `{ type: "refusal" }` content blocks. Replies containing fenced code blocks, missing-info / local-access explanations, multi-paragraph answers, or long replies (CJK-aware threshold: > 300 chars when CJK-heavy, otherwise > 500 chars) are left untouched to avoid false positives.
 - **Gemini thought filtering**: Ignores `thought: true` parts when checking whether a model turn is a refusal.
 - **OpenAI Responses / Codex safety**: Drops contiguous `{ type: "reasoning" }` items immediately preceding a dropped assistant refusal so no dangling encrypted reasoning items remain across provider switches.
-- **Level 2 (default) meta-talk & trailing retry collapse**: Strips short retry meta-discussion turns (e.g. "why did you refuse", "switch model") and collapses a trailing bare retry (`continue`, `retry`, `try again`, `继续`) when an unanswered user turn already precedes it after decontamination.
+- **Level 2 (default) meta-talk & trailing retry collapse**: Strips short retry meta-discussion turns (e.g. "why did you refuse", "switch to another model") **only when adjacent to a dropped refusal** (never creating consecutive assistant/model turns), and collapses a trailing bare retry (`continue`, `retry`, `try again`, `继续`) when a real non-wrapper user turn already precedes it after decontamination.
 - **Gap-only consecutive `user` folding**: Merges adjacent `user` turns **only across gaps where contaminated turns were dropped** (including Anthropic `tool_result` + follow-up text), leaving originally adjacent prefix messages (e.g. Codex environment context) untouched for prompt cache stability.
-- **Tool pairing & final-turn protection**: Never drops assistant/model turns containing tool calls (`tool_calls`, `tool_use`, `functionCall`), and never emits an empty conversation array.
+- **Tool, multimodal & final-turn protection**: Never drops assistant/model turns containing tool calls (`tool_calls`, `tool_use`, `*_tool_use`, `functionCall`, `*_call`) or multimodal outputs (`image`, `audio`, `inlineData`, `fileData`), and never emits an empty conversation array.
 - **Opt-in single-turn `retryModel`**: When set to a fallback `provider/model` or `group/<id>`, reroutes `body.model` **only** when the immediately preceding assistant/model turn was a refusal. Once a normal reply occurs, subsequent turns automatically revert to the client's chosen model.
 - **Local & privacy-safe**: Single ES module compatible with Magpie's embedded `moejs` engine — no imports, no `fetch`, no prompt rewriting, and logs only the removed count (plus `retryModel` id when triggered).
 

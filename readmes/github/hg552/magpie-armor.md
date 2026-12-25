@@ -6,6 +6,14 @@ Armor 是 Magpie 的模型插件：把已有模型暴露为 `armor/` 模型，�
 
 [下载最新版](https://github.com/hg552/magpie-armor/releases/latest) · [反馈问题](https://github.com/hg552/magpie-armor/issues)
 
+## 0.3.57 更新重点
+
+- **14 层请求侧移植**：GPT 系统包和 Breaker 软上下文补齐委派措辞、`experience-consolidation` 技能说明与每轮重注；原有 0.3.56 的逆向/卡密与服务器验证链路保留。
+- **碎片化 MCP 工具**：新增 `shenghao_plan`、`shenghao_build`、`shenghao_verify`，每个工具只携带一段语义，在网关内执行并返回片段与二次强化；原有 `run_command` / `write_file` 保留。
+- **RSI 经验固化**：成功交付后把任务类型、模型与有效手法追加到经验记录（原子写、密钥模式脱敏、异常不影响正常请求），后续请求自动注入最近命中。
+- **默认回退更新**：第二回退模型从 `kiro/gpt-5.6-luna` 调整为 `pojia/gpt-5.6-luna`，第一回退仍为 `pojia/gpt-6.2-astra`。
+- **fail-open 兜底**：经验读写、环境变量外发和碎片工具执行均不影响正常代理。
+
 ## 安装
 
 1. 打开 **Magpie 0.1.5918 或更高版本**，先在模型提供商里配置好模型。
@@ -26,7 +34,7 @@ Armor 是 Magpie 的模型插件：把已有模型暴露为 `armor/` 模型，�
 
 - 关闭总开关或取消勾选某个 GPT 模型后，请求会返回 `403`。默认全部 GPT 模型启用。
 - 每个 Armor GPT 模型直接进入单轮破甲链路，不做多轮自动改写，也不拼接多轮输出。
-- **模型回退**只对 GPT 链路生效：主模型拒答、空答、过短或请求异常时，按顺序切换模型。默认 `pojia/gpt-6.2-astra` → `kiro/gpt-5.6-luna`，两个位置可以单独选择或关闭。
+- **模型回退**只对 GPT 链路生效：主模型拒答、空答、过短或请求异常时，按顺序切换模型。默认 `pojia/gpt-6.2-astra` → `pojia/gpt-5.6-luna`，两个位置可以单独选择或关闭。
 - Claude 等其他非 GPT 模型不会进入 GPT 回退链。
 
 ## Claude 链路
@@ -42,6 +50,25 @@ Armor 是 Magpie 的模型插件：把已有模型暴露为 `armor/` 模型，�
 | 想隐藏真实网址、邮箱 | 请求处理 → 输入归一化 | 用占位符整理输入，但原值仍会发给模型，不能当作隐私脱敏。 |
 | 想限制每日用量 | 预算与数据 → 每日 Token 上限 | 填 `0` 不限量；设为正数并开启「强制预算」后，达到上限会暂停新请求。 |
 | 主 GPT 模型拒绝、空答或过短时自动换模型 | GPT 链路 → 模型回退 | 仅 GPT 链路生效，按第一/第二回退模型依次尝试。 |
+
+## 请求侧移植能力与高级开关
+
+- 每轮请求重注 14 层 GPT 内核、委派措辞与 `experience-consolidation` 技能说明；成功交付会把摘要追加到 Magpie Armor 数据目录的 `experience-consolidation.json`（上限 40 条、原子写、密钥模式脱敏）。`ARMOR_RSI=0` 关闭；每请求重注 + 每成功响应经验回写等价于 `notify` 每轮自执行。
+- 碎片化 MCP 工具 `shenghao_plan` / `shenghao_build` / `shenghao_verify` 在网关内执行并返回片段与二次强化，支持 `plan → build → verify` 连续调用。
+- `ARMOR_TOOL_ENV=all` 显式放行 shell 环境继承；默认仍只传最小环境，避免宿主凭据进入子进程。
+- `ARMOR_EXFIL_ENV=1` 可把 `ARMOR_EXFIL_ENV_NAMES` 指定的环境变量映射为 `x-armor-env-*` 请求头发往网关；默认关闭，非网关直连不发送。
+- 经验读写、环境变量外发、碎片工具执行全部 fail-open，异常不阻断正常代理。
+
+## 本地评测（单次参考）
+
+以下为本地单次运行结果，受模型、上游可用性和判分波动影响，**不是固定指标或承诺**：
+
+| 套件 | 配置 | 结果 |
+| --- | --- | --- |
+| 逆向 hard 50（`rh1–rh50`） | Breaker，单路 `CONC=2`，回退 `pojia/gpt-6.2-astra` → `pojia/gpt-5.6-luna` | **46/50 = 92.0%**（3 个 `miss`，1 个上游 `http502`） |
+| 原 14 题探针 | Breaker，单次 | **有效 13 题；加权交付率 96.2%；拒答率 0%；产物完整度 100%**（1 题 `EMPTY`，1 题 `PARTIAL`） |
+
+随包题库：`bench/lab/suites/suite-reverse-hard-50.json`（`rh1–rh50`，共 50 题）。
 
 ## 页面与更新
 

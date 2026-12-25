@@ -6,7 +6,7 @@
 
 ---
 
-## 核心特性（v0.6.1）
+## 核心特性（v0.6.2）
 
 - **三合一单仓库**：一个仓库同时提供 **独立 Go 单二进制**（服务端 + 无头采集器）、**Orca 右侧栏插件** 与 **Magpie 页面插件**，三端共用同一套协议、3 参数语义与严格隐私脱敏规则。
 - **默认零 CLI 调用（零风控顾虑）**：三端客户端默认全部关闭自动调用 `agy usage --json`（`sync_official_quota` 默认 `false`），开箱即用时对 Google 服务器 **0 次额外请求**，100% 纯只读本地 JSONL 日志扫描。
@@ -183,7 +183,7 @@ orca plugin release-entry . --json
 
 ```powershell
 # Windows PowerShell
-.\scripts\build-release.ps1 -Version 0.6.1
+.\scripts\build-release.ps1 -Version 0.6.2
 ```
 
 ---
