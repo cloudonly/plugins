@@ -100,6 +100,7 @@ magpie provider test xingchi-pro
   - 原样保留 `Codex Desktop/...`、`codex_cli_rs/...`、`claude-cli/...` 的真实 `User-Agent` 及全套 `originator`、`x-codex-*`、`x-openai-*`、`session-id`、`thread-id`、`anthropic-beta`、`x-app`、`x-stainless-*` 头；
   - 自动剥离 Magpie 注入的 `x-openai-actor-authorization: magpie`（保留客户端原生值），并还原 `x-codex-turn-metadata` 中携带的 `xingchi-pro/` 模型前缀。
 - **节点粘性保持**：按 `origin + key + session-id` 缓存星驰返回的 `X-Codex-Turn-State`，同会话后续轮次自动补回。
+- **跨 Agent 模拟 Codex 客户端**：非 Codex 客户端（Claude Code / OpenCode 等）调用 `gpt-*` / `codex-*` 时，只保留原生 Codex 的请求头与 Responses 字段，清掉其他客户端（Anthropic / Claude Code / OpenCode 等）的头和字段；再补齐 Codex CLI 的 `User-Agent`、`originator`、`session-id` / `thread-id` / `x-client-request-id` / `x-codex-window-id` / `x-codex-turn-metadata` 请求头，以及请求体中的 `client_metadata`、`prompt_cache_key`，并沿用 `X-Codex-Turn-State` 粘性缓存。
 
 ### 2. 透传兼容的 100 轮防撞墙保护
 星驰部分渠道存在单会话 100 轮模型回复上限。不同于外部中间件会破坏 `passthrough`，本插件将归档逻辑内聚在插件 `fetch` 内部：
@@ -122,7 +123,7 @@ magpie provider test xingchi-pro
 | **Codex Desktop / Codex CLI** | `xingchi-pro/gpt-*` | **推荐** · 同协议 1:1 原样透传 + 粘性状态 + 100 轮保护 |
 | **Claude Code** | `xingchi-pro/claude-*` | **推荐** · 同协议 1:1 原样透传（保留 `?beta=true` 与原生头） |
 | **其他 Agent（OpenCode 等）** | `xingchi-pro/claude-*` | 跨协议自动补齐 Claude Code 身份声明 |
-| **Claude Code** | `xingchi-pro/gpt-*` | ⚠️ 星驰服务端会对 OpenAI 模型校验客户端类型，跨协议请求可能返回 `403 client_not_allowed` |
+| **Claude Code / 其他 Agent** | `xingchi-pro/gpt-*` | 只保留原生 Codex 请求头与字段，并补齐 Codex CLI 身份（含 `client_metadata` 与会话标识）；协议转换由 Magpie 完成 |
 
 ---
 
