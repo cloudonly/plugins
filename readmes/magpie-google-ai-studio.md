@@ -1,4 +1,4 @@
-# magpie-google-ai-studio
+# <img src="./logo.svg" width="40" height="40" alt="" align="absmiddle"> magpie-google-ai-studio
 
 为 [Magpie](https://github.com/yetone/magpie) 接入 Google AI Studio 网页账号，通过 AI Studio Playground 提供 Gemini JSON 和 SSE 接口。
 
@@ -162,24 +162,32 @@ docker compose restart magpie
 3. WebView 在 AI Studio 页面内发送带 cookies 的原生 `fetch`，按需读取响应。
 4. 插件解码 Playground 的响应，返回 Gemini JSON 或 SSE。
 
-初始化时，插件会在临时聊天中填写一条初始化消息，并拦截提交请求，取得页面动态请求头和 WAA 服务。该初始化请求在页面内被阻止，不发送到生成接口。实际请求重新生成 WAA 证明及 SAPISID 签名。
+初始化时，插件用快捷键提交临时聊天中的初始化消息，避免 Cookie 通知遮挡运行按钮。插件在页面内拦截该请求，取得动态请求头和 WAA 服务。如果页面尚未处理快捷键，且输入框仍聚焦并保留原消息，插件会在 1.5 秒后再试一次。此重试只用于初始化。实际生成请求会重新生成 WAA 证明及 SAPISID 签名。
 
 ## 支持的功能
 
-插件从当前账号的 Playground 目录读取模型、能力和限额。目录中只公开插件支持的生成模型。
+插件根据 Playground 返回的能力、订阅等级和试用状态筛选模型。目录排除仅限 API 密钥、需要 Interactions 接口或专用转录协议的模型。请求目录外的模型时，已知订阅权限不足返回 403，找不到模型返回 404，读取上游目录失败返回 502。Magpie 可通过 `auth.usage` 获取账号名称、订阅信息和登录失效状态。AI Studio 未提供可核实的剩余额度和重置时间。
 
-插件在发送前检查 `temperature` 是否在 0 到 2 之间，并拒绝同时设置 `thinkingBudget` 和 `thinkingLevel` 的请求。可用的思考级别由模型目录提供，请求中的级别名称接受大小写输入。
+`temperature` 的范围是 0 到 2。`thinkingBudget` 和 `thinkingLevel` 只能设置一个。思考级别不区分大小写。由于 Playground 拒绝第 5 档，`MAX`、`XHIGH` 和 `EXTRA_HIGH` 会选用模型支持的最高档，最高为 `HIGH`。`NONE` 使用零预算或模型支持的最低档，部分模型仍会思考。
 
-| 功能                       | 接口和行为                                                                                                                                                                        |
-| -------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 对话生成                   | `generateContent`、`streamGenerateContent`，支持系统指令、思考配置和签名回传。流中断会报错，不补造成功的完成帧。                                                                  |
-| 函数调用                   | 支持 `AUTO` 和 `NONE`。`NONE` 移除用户函数声明。插件把参数模式转换为 Playground 格式，并在工具说明中附上完整模式。`ANY`、`VALIDATED` 和非空的 `allowedFunctionNames` 会返回 400。 |
-| 结构化输出                 | 支持可转换为 Playground 格式的 `responseSchema` 和 `responseJsonSchema`，例如对象、数组、枚举和数值范围。`$ref`、`$defs` 和 `additionalProperties` 不在响应模式的支持范围内。     |
-| 图片、音频、视频、PDF 输入 | 可按模型支持的类型传入 `inlineData`。`fileData` 接受外部 HTTP(S) 地址，文件访问权限由调用方负责。                                                                                 |
-| 图片生成                   | 使用账号可用的图片模型，可通过 `responseModalities` 和 `imageConfig` 配置，图片以 `inlineData` 返回。                                                                             |
-| 内置工具                   | 支持 `codeExecution` 和 `googleSearch`，可用性取决于模型。                                                                                                                        |
-| Token 计数                 | 插件支持 Gemini `countTokens`，接受 `contents` 或 `generateContentRequest`，调用 AI Studio 的原生计数接口。                                                                       |
-| 自动续写                   | Playground 模型目录声明续写能力时，插件使用服务端续写令牌继续生成，并合并 JSON 或 SSE 和用量。每轮最多 32768 个输出 token，到达调用方的 `maxOutputTokens` 后结束。                |
+| 功能                       | 接口和行为                                                                                                                                                                                                               |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 对话生成                   | `generateContent`、`streamGenerateContent`，支持系统指令、思考配置和签名回传。流中断会报错，不补造成功的完成帧。                                                                                                         |
+| 函数调用                   | 支持 `AUTO`、`NONE`、`ANY` 和 `VALIDATED`。`NONE` 移除用户函数声明。只有 `ANY` 可设置非空的 `allowedFunctionNames`。                                                                                                     |
+| 结构化输出                 | 支持 `responseSchema`、`responseJsonSchema` 和 `responseFormat.text.schema`。遇到 Playground 无法表达的约束时，插件将完整模式写入系统指令，并在生成结束时校验 JSON。支持本地 `$ref`、`$defs` 和 `additionalProperties`。 |
+| 图片、音频、视频、PDF 输入 | 按模型能力传入 `inlineData` 或 HTTP(S) `fileData`。附件可设置 `mediaResolution.level`。只支持统一精度的模型要求各附件设置一致。视频可设置 `videoMetadata.startOffset`、`endOffset`（如 `"3.5s"`）和 `fps`。              |
+| 图片生成和编辑             | 通过 `imageConfig` 或 `responseFormat.image` 设置宽高比、尺寸和背景。多轮编辑需保留上轮返回的图片和签名。图片以 `inlineData` 返回。                                                                                      |
+| 内置工具                   | 按模型能力支持 `codeExecution`、`googleSearch`、`urlContext` 和 `googleMaps`。可从 `groundingMetadata` 查看引用，从 `urlContextMetadata.urlMetadata` 确认各网页是否读取成功。                                            |
+| Token 计数                 | 直接调用插件的 `countTokens` 时，插件将 `contents` 或 `generateContentRequest` 发给 AI Studio 计数。Magpie v0.1.7856 网关自行估算，不经过插件，结果可能不同。                                                            |
+| 自动续写                   | Playground 模型目录声明续写能力时，插件使用服务端续写令牌继续生成，并合并 JSON 或 SSE 和用量。每轮最多 32768 个输出 token，到达调用方的 `maxOutputTokens` 后结束。                                                       |
+
+`ANY` 要求模型调用指定范围内的函数，`VALIDATED` 也允许直接回答。两种模式和标记 `strict: true` 的函数都会按声明校验参数。校验时，省略参数声明表示函数不接受参数。若要允许任意参数，请显式声明 `"parameters": {"type": "object"}`。即使启用 `streamFunctionCallArguments`，插件也只返回完整参数。
+
+插件拒绝未声明的函数调用。请求中的函数声明不匹配或本地 `$ref` 无法解析时，插件在生成前返回 400。生成结果违反约束时返回 502，已开始的 SSE 流会收到错误事件。使用 `text/x.enum` 和枚举模式时，插件在生成结束后校验枚举值，再一次性返回不带 JSON 引号的文本。
+
+支持透明背景的模型可设置 `imageConfig.background` 为 `TRANSPARENT`。放大图片时，将 `imageConfig.task` 设为 `UPSCALE`，只传一条仅含图片的用户消息。插件按 `imageConfig.outputMimeType` 在本地转换为 PNG、JPEG 或 WebP，例如 `image/webp`。JPEG 和 WebP 可用 `outputCompressionQuality` 设置 0 到 100 的整数质量。需要保留透明度时请用 PNG 或 WebP。
+
+Playground 不执行 `frequencyPenalty`、`presencePenalty`、`responseLogprobs` 和 `logprobs`。插件兼容这些字段，但不会调整惩罚或返回概率。通过 Magpie 使用时，实际可用的高级参数还取决于网关是否透传。
 
 插件保留 Google 的原生 `promptFeedback` 拦截说明，包括搜索可能返回的 `PROHIBITED_CONTENT`。响应既无候选答案，也无明确拦截原因时，插件会报错。
 
