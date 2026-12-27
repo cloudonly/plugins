@@ -81,9 +81,9 @@ magpie plugin add github:lianghua1/magpie-detection-station
 magpie plugin add D:\magpie-detection-station
 ```
 
-安装后在 Magpie 的插件页面打开 **检测站**（侧栏插件分组），或右键某个提供商选择 **用检测站检测**（会预选该提供商并打开工作台）。
+安装后在 Magpie 的插件页面打开 **检测站**（侧栏插件分组）即可进入工作台，在页面里选择要检测的提供商/模型或外部接口。
 
-> 在 Magpie 的「已安装」里，插件行会显示「页面 / 工具」标签和一句自动生成的提示：“为侧边栏添加一个页面；运行本地服务，可读取本地文件，包括你的 Agent 会话”。这是 Magpie 对所有**带本地页面服务**的插件统一显示的说明（因为工作台会监听 `127.0.0.1:43882`）。本插件实际只读取你配置的检测站与 Magpie 网关地址，不读取 Agent 会话；权限只声明了 `providers:list`。
+> 在 Magpie 的「已安装」里，插件行会显示「页面 / 工具」标签和自动生成的提示：“为侧边栏添加一个页面；运行本地服务，可读取本地文件，包括你的 Agent 会话”。这是 Magpie 对所有**带本地页面服务**的插件统一显示的说明（因为工作台会监听 `127.0.0.1:43882`）。本插件实际只读取你配置的检测站与 Magpie 网关地址，不读取 Agent 会话，也不读取 Magpie 的提供商名单或凭据。
 
 ## 前置条件
 
@@ -157,7 +157,7 @@ magpie plugin options magpie-detection-station '{"port":43882,"stationUrl":"http
 
 ## 安全与边界
 
-- **不读 Magpie 密钥**：只调用 Magpie 网关的模型目录接口（`/v1/models`、`/v1/magpie/accounts?models=full`，返回的都是模型元数据与账号展示名）；页面只通过 `magpie.permissions` 声明的 `providers:list` 读取提供商名称列表用于显示数量。不读取 `providers.json`、`plugin-auth.json` 等凭据文件。
+- **不读 Magpie 密钥**：只调用 Magpie 网关的模型目录接口（`/v1/models`、`/v1/magpie/accounts?models=full`，返回的都是模型元数据与账号展示名）；不读取 `providers.json`、`plugin-auth.json` 等凭据文件，也不声明任何读取 Magpie 数据的页面权限。
 - **外部 API Key 不落盘**：仅用于当次检测请求，转发给本机检测站后不保存；检测站的报告本身不会包含 Key。
 - **网络边界**：工作台只连接你配置的检测站与 Magpie 网关（默认回环），不加载任何外部脚本 / 字体 / 统计。
 - **检测结果含义**：检测站报告是模型指纹、协议一致性、计费与能力题目的综合线索，不等于数学意义上的身份证明；请结合报告内容与复核标记使用。
@@ -223,7 +223,7 @@ npm pack --dry-run   # 查看 npm 包内容
 
 - `tests/unit.test.mjs`：配置解析、URL 校验、报告筛选、检测请求构造、路径/来源安全等纯逻辑测试。
 - `tests/service.test.mjs`：起一个临时回环工作台服务，验证 token / Host / Origin 防护、设置读写、以及使用假的检测站/网关桩验证 `health`、`catalog`、`projects`、`start/status/cancel`、`reports/report/meta` 与工具函数。
-- `tests/check.mjs`（`bun run check`）：发布前自检——`package.json` 的 `magpie` 元数据、页面服务端口、`providers:list` 权限、8 个工具契约，以及运行时代码不引用 Magpie 凭据文件。
+- `tests/check.mjs`（`bun run check`）：发布前自检——`package.json` 的 `magpie` 元数据（精简的 summary、无额外权限/动作声明）、页面服务端口、8 个工具契约，以及运行时代码不引用 Magpie 凭据文件。
 
 ### 目录结构
 
