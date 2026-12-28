@@ -25,12 +25,30 @@ node scripts/turing-server.mjs
 NAS / Linux 插件侧配置：
 
 ```bash
-export WORKBUDDY_TURING_URL='http://192.168.5.6:4618/token'   # 结尾不是 /token 会自动补 /token
+export WORKBUDDY_TURING_URL='http://<nas>:4618/token'         # 结尾不是 /token 会自动补 /token
 export WORKBUDDY_TURING_KEY='change-me-long-random'          # 可选；设置后以 Authorization: Bearer 发送
 # 关闭注入与取票：export WORKBUDDY_DEVICE_TOKEN=off
 ```
 
 Windows / macOS 优先本机 SDK，找不到 SDK 时才回退远程；其他平台配置了 `WORKBUDDY_TURING_URL` 就走远程。远程失败沿用 4 分钟缓存、5 分钟硬上限、single-flight 与失败退避，最终降级为不带 `X-Device-Token` 的原请求，不阻塞请求。
+
+## NAS/Linux 自签票（Docker + Wine）
+
+NAS/Linux 也可以直接在本机构建 Wine sidecar 自签票（Linux headless Wine runner 源码来自 [wscffaa/magpie-workbuddy-turing](https://github.com/wscffaa/magpie-workbuddy-turing)，MIT）：
+
+```sh
+docker build -t workbuddy-turing-wine:local scripts/turing-wine
+docker run -d --name workbuddy-turing-wine --restart unless-stopped --security-opt seccomp=unconfined -p <host>:4618:4618 -e WORKBUDDY_TURING_KEY=<random-hex> workbuddy-turing-wine:local
+```
+
+然后插件侧配好远程地址与同一个 key：
+
+```bash
+export WORKBUDDY_TURING_URL='http://<nas>:4618/token'
+export WORKBUDDY_TURING_KEY='<same-random-hex>'
+```
+
+首次启动会自动从官方 WorkBuddy Windows 安装包下载 domestic SDK，并下载官方 Windows 版 Node（也可在构建前把自有官方 SDK 放到 `scripts/turing-wine/opt/workbuddy-turing/seed/win-sdk/native/turing-sdk/` 做可选 seed；seed 目录已 gitignore，不入库）。Wine 8 需要 Windows 10 版本设置，entrypoint 已自动处理。镜像约 1GB，空闲内存约 86MB。Wine sidecar 的容器鉴权变量是 `WORKBUDDY_TURING_KEY`（与插件侧同名；独立 Node 签票机 `scripts/turing-server.mjs` 用的是 `TURING_REMOTE_KEY`）。
 
 Signs in to the plans of WorkBuddy, Tencent's desktop agent from CodeBuddy.
 It has one provider for each of WorkBuddy's two builds:

@@ -13,6 +13,7 @@
     <a href="LICENSE"><img src="https://img.shields.io/github/license/wscffaa/magpie-workbuddy-turing?style=flat-square&color=0f766e" alt="License" /></a>
     <img src="https://img.shields.io/badge/macOS-arm64%20%7C%20x86__64-111827?style=flat-square" alt="macOS supported" />
     <img src="https://img.shields.io/badge/Linux-x86__64%20%7C%20WSL2-1d4ed8?style=flat-square" alt="Linux supported" />
+    <a href="#3-windows-x64-experimental"><img src="https://img.shields.io/badge/Windows%20x64-experimental-0078d4?style=flat-square" alt="Windows x64 (experimental)" /></a>
     <a href="https://linux.do"><img src="https://img.shields.io/badge/Community-LINUX%20DO-0f172a?style=flat-square" alt="LINUX DO Community" /></a>
   </p>
 
@@ -85,12 +86,13 @@ Starting **December 25, 2026**, domestic WorkBuddy (`workbuddy`) accounts routed
 | Area | Details |
 |---|---|
 | **macOS + Linux (`x86_64` / WSL2) support** | macOS drives `CFRunLoopRunInMode` via `shim/cfpump.c`; WSL2 bridges directly to host Windows `WorkBuddy`; standalone Linux `x86_64` runs the SHA-256-verified official `win32-x64` SDK via headless `wine64` |
+| **Native Windows x64 (experimental)** | Detects the installed WorkBuddy client version and local CN SDK, with an optional Win32 message pump (`shim/winpump.c`) |
 | **4 domestic request hooks** | Attaches `X-Device-Token` on `workbuddy` (`meterAsked`, `/v3/config`, `speech`, `chat`) and removes conflicting `X-Machine-ID` / `X-Session-ID` headers |
 | **Leaves `workbuddy-ai` untouched** | International `workbuddy-ai` and API-key sessions skip device-token logic completely; non-`domestic` SDK variants fail closed |
 | **4-minute in-memory cache** | Caches the token in memory for 4 minutes (5-minute hard cap, no persistent token files, single-flight deduplication, child-process timeout guard) |
 | **Synced with upstream `0.2.92`** | Includes bounded recursive `$ref` union folding (`foldRoom` / `folding` / `foldFields`) so deep `$defs` tool schemas finish in ~2 ms |
 | **Strict served-model guard** | Checks the upstream response `model` before relaying chunks; by default (`allow_free_alias` off), any `served != requested` mismatch cancels the stream and returns `503 model_swapped` (`X-Magpie-Sign-In: kept`) so Magpie fails over cleanly |
-| **No binary redistribution** | Ships JS, shell, and C source only (CI blocks `.node` files); everything is compiled or SHA-256-verified locally during `install.sh` |
+| **No binary redistribution** | Ships source only (CI blocks `.node` files). macOS, Windows and WSL2 use an installed SDK. Standalone Linux downloads and verifies the SDK locally |
 
 ## How It Works
 
@@ -128,6 +130,22 @@ cd magpie-workbuddy-turing
 bash install.sh
 ```
 
+### 3. Windows x64 (experimental)
+
+Install WorkBuddy CN, standalone x64 Node.js `>= 20` and the Magpie CLI. **Token generation with the real Windows SDK remains unverified.**
+
+```powershell
+git clone https://github.com/wscffaa/magpie-workbuddy-turing.git
+cd magpie-workbuddy-turing
+# For a custom installation, point this variable at the folder containing resources.
+# $env:WORKBUDDY_APP_PATH = 'D:\Apps\WorkBuddy'
+powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+`install.ps1` sets up the shim, adds the plugin to Magpie and runs the live test. To install just the shim, run `npm run setup-shim`. Setup creates a junction to the native module directory under `resources\app.asar.unpacked\native\turing-sdk`. It builds the optional `winpump.node` with MSVC or `clang-cl` when available. Without a compiler, the Node worker calls the SDK directly.
+
+### All platforms
+
 Disable the stock plugin afterwards so both plugins do not register the same `workbuddy` provider ID:
 
 ```bash
@@ -163,18 +181,21 @@ Install wscffaa/magpie-workbuddy-turing into Magpie on this machine (macOS or Li
 | Variable | Default | Purpose |
 |---|---|---|
 | `MAGPIE_WORKBUDDY_DEVICE_TOKEN` | enabled | Set `0` / `false` / `off` to disable `X-Device-Token` attachment temporarily |
-| `WORKBUDDY_APP_PATH` | `/Applications/WorkBuddy.app` | Custom path to domestic `WorkBuddy.app` on macOS |
-| `WORKBUDDY_TURING_SHIM_DIR` | `~/.local/share/magpie-workbuddy-turing-shim` | Local runtime directory for `scripts/setup-shim.sh` |
-| `WORKBUDDY_DEVICE_TOKEN_FILE` | unset | External token file path for Linux `arm64` or containers (accepts bare `v3:...` or `{"token":"v3:..."}` JSON) |
+| `WORKBUDDY_APP_PATH` | `/Applications/WorkBuddy.app` on macOS, auto-detected on Windows | WorkBuddy CN installation root, e.g. `%LOCALAPPDATA%\Programs\WorkBuddy` |
+| `WORKBUDDY_TURING_SHIM_DIR` | `~/.local/share/magpie-workbuddy-turing-shim` on macOS / Linux, `%LOCALAPPDATA%\magpie-workbuddy-turing-shim` on Windows | Dedicated shim directory for setup, runtime and removal |
+| `WORKBUDDY_DEVICE_TOKEN_FILE` | unset | Takes precedence over all SDK settings at runtime. External token file path for Linux `arm64` or containers (accepts bare `v3:...` or `{"token":"v3:..."}` JSON) |
 | `WORKBUDDY_WINE_BIN` | auto-detect | Custom `wine64` binary path on standalone Linux `x86_64` |
-| `WORKBUDDY_TURING_SDK_DIR` | auto-detect | Explicit SDK directory override |
+| `WORKBUDDY_TURING_SDK_DIR` | auto-detect | SDK or shim directory at runtime, taking precedence over `WORKBUDDY_SDK_PATH` |
+| `WORKBUDDY_SDK_PATH` | unset | Unpacked Windows `turing-sdk` directory, taking precedence over the default shim |
 | `WORKBUDDY_NODE_BIN` | auto-detect | Explicit Node.js binary path on macOS / Windows |
 | `WORKBUDDY_APP_VERSION` | `5.13.2` | Client version passed to `sdk.configure()` |
 
 - **Does this touch `workbuddy-ai` (international)?** No. `site.ai === true` and API-key sessions return before any device-token call, verified by unit tests.
-- **Remove local runtime files:** `bash scripts/uninstall-shim.sh`.
+- **Custom Windows shim directory?** Set `WORKBUDDY_TURING_SHIM_DIR` to an absolute local path and use the same setting during setup, Magpie startup and removal. Start with an empty directory. Setup refuses to overwrite unrecognized nonempty directories.
+- **Windows SDK variant check failed?** Check `turing-sdk-variant.json` at the SDK root and under `build\Release`. Each file present must be valid JSON and specify `"variant": "domestic"`.
+- **Remove the shim?** Run `npm run uninstall-shim` from the project directory. On Windows the PowerShell script removes only recognized shim files and the SDK junction, preserving unrelated files and WorkBuddy itself. On macOS / Linux `bash scripts/uninstall-shim.sh` removes the entire shim directory.
 - **Run unit tests (no client needed):** `npm test`.
-- **Run local token test:** `npm run test:live` (prints token prefix, length, and latency only).
+- **Run the live test?** Run `npm run test:live`. On success the JSON reports only `ok`, platform, mode, token length and timings for the first fetch and cache hit.
 
 </details>
 
