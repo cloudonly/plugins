@@ -4,11 +4,12 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Topics: magpie-plugin](https://img.shields.io/badge/topic-magpie--plugin-purple)](https://github.com/topics/magpie-plugin)
 
-**[English README](README.en.md)** · [完整 108 条路线图映射](ROADMAP.md) · [架构说明](docs/ARCHITECTURE.md) · [测试与压测报告](docs/TEST_REPORT.md) · [更新日志](CHANGELOG.md)
+**[English README](README.en.md)** · [安装说明](INSTALLATION.md) · [完整 108 条路线图映射](ROADMAP.md) · [架构说明](docs/ARCHITECTURE.md) · [测试与压测报告](docs/TEST_REPORT.md) · [更新日志](CHANGELOG.md)
 
-> **一句话定位**：在 Magpie **外部的独立目录**实时抄录并永久保全用量账本（带 SHA-256 校验 WAL），即使卸载 Claude Code / Claude Desktop / Codex 或直接删除 Agent 会话文件，用量也不会丢；需要补回 Magpie 时，通过五层判重漏斗 + 金额熔断 + 幂等批次安全、可审计地写回。
+> **一句话定位**：在 Magpie **外部的独立目录**实时抄录并永久保全用量账本（带 SHA-256 校验、fsync 的 WAL；状态 JSON 使用 fsync + 原子替换写入），即使卸载 Claude Code / Claude Desktop / Codex 或直接删除 Agent 会话文件，用量也不会丢；需要补回 Magpie 时，通过五层判重漏斗 + 金额熔断 + 幂等批次安全、可审计地写回。
 
-- **零外部 npm 运行时依赖**（纯 Node 内置模块，同时兼容 Magpie 宿主 **Bun 1.5** 与 **Node 20/22**）
+- **零外部 npm 运行时依赖**（纯 Node 内置模块，同时兼容 Magpie 宿主 **Bun 1.5** 与 **Node 20/22**；市场安装时无需额外安装运行库）
+- **市场一键安装**：仓库使用 GitHub Topic `magpie-plugin`；安装后首次打开页面自动运行包完整性和依赖检查并启动本机服务
 - **`magpie.permissions: []`**（插件沙箱权限声明为空数组）
 - **只绑定 `127.0.0.1`**，所有 API 强制本机 Token 鉴权 + CSRF / Origin 校验
 - **`autoRestore` 默认关闭**：只自动抄录与归档，绝不未经确认向 Magpie 写数据
@@ -83,48 +84,74 @@
 
 ---
 
-## 3. 安装、升级与卸载
+## 3. 从 Magpie 插件市场安装、升级与卸载
+
+> 当前 main 版本：`0.2.9`。仓库已带 GitHub Topic `magpie-plugin`，可通过 Magpie 的非官方插件发现入口安装。
+
+### 普通用户：插件市场一键安装（推荐）
+
+1. 打开 Magpie → **插件（Plugins）→ 发现（Discover）→ 非官方（Unofficial）**。
+2. 搜索 `Usage Guard`、`用量守护` 或 `magpie-usage-guard`。
+3. 打开由仓库作者发布的插件详情，点击 **Install / 安装**。
+4. 安装结束后打开 Magpie 左侧的 **用量守护（Usage Guard）** 页面。宿主会自动启动本机服务并初始化独立归档，不需要再运行安装命令。
+
+非官方目录表示由 GitHub Topic 自动发现，不表示 Magpie 官方审核或背书。若刚添加 Topic 或市场缓存尚未更新，可稍后刷新 Discover 页面。
+
+### 命令行安装（同样直接从 GitHub 获取 main）
+
+```powershell
+magpie plugin add github:48ytw4q7zg-sudo/magpie-usage-guard
+```
+
+Magpie 原生支持 `github:owner/repo` Git 安装规格；无需先下载 ZIP、解压或手动指定本机目录。也可以从 [Releases](https://github.com/48ytw4q7zg-sudo/magpie-usage-guard/releases) 下载旧版 `v0.2.0` ZIP，再按下面的本地目录方式安装；市场安装是获取当前 main 的推荐方式。
+
+### 自动依赖安装与首次启动到底做什么
+
+- **安装插件包：**Magpie 使用自带 Bun 解析插件清单，并安装 `package.json` 声明的依赖；Magpie 会禁用 npm 生命周期脚本，因此本项目不依赖 `postinstall`。
+- **本项目依赖：**Usage Guard 当前没有外部 npm 运行时依赖，只使用 Node/Bun 内置模块。正常市场安装不需要额外下载 Node.js、Python、npm 包或模型。
+- **启动自检：**首次打开插件页面时，Magpie 加载 `index.mjs`。插件自动检查版本、入口、页面资源、服务端口、运行时版本，以及清单中依赖是否可解析；检查失败会给出重装提示，不会静默进入不完整状态。
+- **自动初始化：**自检通过后宿主自动启动本机服务（默认 `127.0.0.1:3498`），初始化 Token、外部归档目录与 WAL。默认归档目录为 `~/MagpieUsageArchive`（Windows 为用户目录下的 `MagpieUsageArchive`）。
+- **打开控制台：**插件页面通过 Magpie 的 `magpie.service` 桥接本机服务；不需要手动访问带 Token 的 URL。
+
+**不需要**单独执行 `npm install`、`pip install`、下载 Bun/Node 或运行安装脚本。首次初始化归档需要 Magpie 可用；同步账本时仍需本机 Magpie 网关处于可访问状态。注意：Usage Guard 是账本归档插件，不会下载大模型，也不会使用 `magpie-privacy-ensemble` 的 Python/CUDA 安装配置。
 
 ### 前置要求
-- Magpie 桌面端（已实测版本 `>= 0.1.3681`；插件由 Magpie 自带 Bun 运行时承载，无需单独安装 Node 才能运行；开发与跑测试需要 Node 20+ 或 Bun）。
-- 本地安装仅需解压目录或源码目录路径（**本地目录路径安装方式已实测验证**；未在 Magpie 中验证 git URL 直装，因此本文只写已实测的安装方式）。
 
-### 方式 A：从 GitHub Release 安装（推荐给普通用户）
-1. 打开 [Releases 页面](https://github.com/48ytw4q7zg-sudo/magpie-usage-guard/releases) 下载 `magpie-usage-guard-0.2.0.zip`。
-2. 解压到任意固定目录（例如 `C:\Tools\magpie-usage-guard` 或 `~/tools/magpie-usage-guard`，解压后顶层是 `magpie-usage-guard/`，里面应有 `index.mjs` 和 `package.json`）。
-3. 在 PowerShell / 终端执行（把路径换成你的实际解压路径）：
-   ```powershell
-   magpie plugin add --yes "C:\Tools\magpie-usage-guard\magpie-usage-guard"
-   ```
-4. 在 Magpie 左侧「插件 / 页面」中打开 **用量守护（Usage Guard）**。也可直接浏览器访问 `http://127.0.0.1:3498/`（页面内嵌了本机 Token）。
+- Magpie 桌面端 `>= 0.1.7926`（与 `package.json` 中的最低兼容版本一致）。
+- 普通用户不需要自行安装 Node.js；Magpie 使用它自带的 Bun 宿主。Node.js 20+ 或 Bun 仅用于开发、测试和离线 CLI。
+- 插件只声明 `magpie.permissions: []`，本机 HTTP 服务只绑定 `127.0.0.1`。
 
-### 方式 B：从源码目录安装（开发者）
+### 旧版 ZIP / 本地目录安装（备用）
+
 ```powershell
-git clone https://github.com/48ytw4q7zg-sudo/magpie-usage-guard.git
-magpie plugin add --yes "./magpie-usage-guard"
+# 将 v0.2.0 ZIP 解压到固定目录，确保目录内直接有 package.json 与 index.mjs
+magpie plugin add --yes "C:\\Tools\\magpie-usage-guard\\magpie-usage-guard"
+magpie plugin on "C:\\Tools\\magpie-usage-guard\\magpie-usage-guard"
 ```
 
-### 升级（重要：源码更新不会自动热加载全部服务状态）
-从旧版本（如 `0.1.0`）平滑升级到 `0.2.0` 已实测**无需迁移归档**，v0.2 能直接读取 v0.1 的扁平快照与无 `h` 字段的旧 journal。升级命令：
-```powershell
-magpie plugin off "C:\path\to\magpie-usage-guard"
-magpie plugin add --yes "C:\path\to\magpie-usage-guard"
-magpie plugin on "C:\path\to\magpie-usage-guard"
-```
-可用 `magpie plugin list --json` 查看 `plugins` 数组里当前插件的 `spec`（本地路径插件的 `spec` 即安装时传入的目录路径）。在 PowerShell 中执行仓库自带回归脚本可自动验证 off/on 后归档零丢失：
-```powershell
-pwsh -NoProfile -File scripts/lifecycle-test.ps1 -PluginDir "C:\path\to\magpie-usage-guard"
-```
-> 该脚本仅执行插件 `add/off/on` 与只读状态/预览接口，绝不向 Magpie 上报测试用量。
+### 升级与卸载
 
-### 卸载本插件
-```powershell
-magpie plugin rm "C:\path\to\magpie-usage-guard"   # 也可先 magpie plugin list --json 查看 plugins 数组中的 name/spec
-```
-（`magpie plugin rm <name>` 为 Magpie CLI 官方卸载命令，可通过 `magpie plugin --help` 核实。）
-**卸载本插件不会删除外部归档目录 `~/MagpieUsageArchive`**。若你在卸载 **Claude Code 等 Agent** 之前想留一份离线可核对的备份，点 UI 里的 **「生成卸载前保护包」**（或调用 `POST /api/bundle` `{"kind":"pre-uninstall"}`）下载带 `SHA256SUMS.txt` 的 ZIP 即可。
+从旧版本（如 `0.1.x`）升级到 `0.2.x` 不需要迁移外部归档；v0.2 可直接读取 v0.1 的扁平快照和旧 journal。使用市场安装的插件请通过 Magpie 的已安装插件更新入口更新；本地目录安装的插件可按原路径重新添加：
 
----
+```powershell
+magpie plugin off "<your-plugin-dir>"
+magpie plugin add --yes "<your-plugin-dir>"
+magpie plugin on "<your-plugin-dir>"
+```
+
+可运行只读生命周期回归（需要 PowerShell 7+；不会向 Magpie 上报测试用量）：
+
+```powershell
+pwsh -NoProfile -File scripts/lifecycle-test.ps1 -PluginDir "<your-plugin-dir>"
+```
+
+卸载插件：
+
+```powershell
+magpie plugin rm "<your-plugin-dir-or-name>"
+```
+
+**关闭或卸载 Usage Guard 不会删除外部归档目录 `~/MagpieUsageArchive`。** 卸载 Claude Code 等 Agent 之前，可先在 UI 生成「卸载前保护包」并核对其中的 `SHA256SUMS.txt`。
 
 ## 4. 配置项说明
 

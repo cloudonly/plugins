@@ -2,6 +2,7 @@
   <img src="https://raw.githubusercontent.com/DaBinBinah/freecode-bridge/main/page/icon.png" width="96" height="96" alt="freecode-bridge">
 </p>
 <h1 align="center">freecode-bridge</h1>
+<p align="center">点一下，把自己的 Freecode 桌面端接进 Magpie，给 Claude Code、Codex 等编程软件用。</p>
 
 <p align="center">
   <a href="https://x.com/yedabinbinah"><img src="https://img.shields.io/badge/Follow-%40yedabinbinah-000000?style=for-the-badge&logo=x&logoColor=white" alt="Follow @yedabinbinah on X"></a>
@@ -15,96 +16,87 @@
 
 12 月 29 号，创始人在推特直接联系了我。我们沟通下来，我觉得这个人也很真诚。因为虽然说也有广告，但是广告不是在客户端直接呈现的话，广告主这边是不会给他广告费用的。所以今天开始，把这个插件改成 MCP 调用方式。MCP 与反代不一样，MCP 工具是模拟网页操作 AI。
 
-## 简介
+## 怎么用
 
-用自己的 [Freecode](https://freecode.sh) 桌面端，给 Magpie 里的 Claude Code、Codex 等编程软件回答问题。
+先装好 [Magpie](https://usemagpie.ai) 和 [Freecode 桌面端](https://freecode.sh/download)，并登录 Freecode。
 
-> **Unofficial plugin.** It runs a local MCP server. A chat in your own Freecode desktop app picks up tasks from it and hands back the answers. Sign-in, quota and sponsor cards stay in the official app.
-
-从 0.5.0 起，插件改为 MCP 方式。旧版直接请求 Freecode 接口，现在会被拒绝并返回 `desktop_client_required`（要求使用官方桌面端）。
-
-## 工作方式
-
-```text
-编程软件 → Magpie → freecode-bridge（本机） ⇄ MCP ⇄ Freecode 桌面端里的对话
-```
-
-1. 编程软件的请求在插件里排队，成为一个任务。
-2. Freecode 对话通过 MCP 工具领取任务，写好回答后交回。
-3. 需要读写文件或运行命令时，对话会请求编程软件提供的工具，由编程软件执行。
-
-插件不读取 Freecode 的登录信息，也不直接请求 Freecode 的接口。
-
-## 安装和连接
-
-需要先安装并登录 [Freecode 桌面端](https://freecode.sh/download)。
-
-1. **安装插件**，然后登录，提示输入时填 `local`：
+1. **安装插件**。第二条命令提示输入时，填 `local`：
 
    ```bash
    magpie plugin add freecode-bridge
    magpie plugin login freecode
    ```
 
-   从旧版升级的用户也需要重新登录一次。
-2. **打开控制台**：点 Magpie 侧边栏的 **freecode-bridge**。
-3. **添加 MCP**：在 Freecode 的 Plugins 里选 **Add MCP server**，类型选 HTTP，填入控制台显示的 Name 和 Server URL，Bearer token 留空。只需添加一次。
-4. **发送启动语**：在 Freecode 新建对话，选好模型，发送控制台里的启动语。控制台显示“已连接”后就能用了。
-5. **选择模型**：在 Magpie 里选 `freecode/desktop`。
+2. **点连接**。点 Magpie 侧边栏的 **freecode-bridge**，再点 **连接 Freecode**，等十几秒。
+3. **选模型**。在 Magpie 里选一个 freecode 的模型，就能用了。
 
-`freecode/desktop` 使用的是 Freecode 对话里选中的模型，要换模型请在 Freecode 里换。旧的 `freecode/free` 等名称不再列出。
+想先确认通不通，点页面上的 **测试一下**。
 
-### 不经过 Magpie
+| 模型 | 说明 |
+| --- | --- |
+| `desktop` | Freecode 里选的是哪个，就用哪个 |
+| `deepseek-4.1-flash` | 自动切换到 DeepSeek 4.1 Flash |
+| `muse-ember-1.1` | 自动切换到 Muse Ember 1.1 |
 
-控制台第 3 步里有 OpenAI 兼容的接口地址和 API Key，可以填到 Cherry Studio 等软件。没有 Magpie 时，在插件目录运行 `npm start` 即可启动本机服务。
+Freecode 出了新模型，可以先在 Freecode 里选好，再用 `desktop`。
 
-## 使用须知
+## 它做了什么
 
-- **请用空文件夹，并选择 Ask for approval。** 任务内容来自你的编程软件。启动语要求 Freecode 不用自己的文件和终端工具，但模型不一定每次都遵守。
-- **等待也会消耗额度。** 对话每等约 20 秒就要向模型确认一次。连续空闲 10 分钟后它会自动停下，发送“继续”即可恢复。
-- **回答不是逐字出现的。** 每段内容写完后才会一起送到编程软件。
-- **一个对话一次处理一个任务。** 需要同时处理多个任务时，可以多开几个对话并分别发送启动语。
-- **只支持文字。** 图片和文件会替换成一行说明。
-- **用量是估算值。** Freecode 不提供实际 token 数。剩余额度请在 Freecode 里查看。
-- Freecode [条款](https://freecode.sh/terms)允许通过受支持的功能进行普通自动化，禁止屏蔽或绕过广告、轮换账号和转售。本插件是非官方项目，请只用自己的一个账号，风险自担。
+你在编程软件里提问，插件就在你的 Freecode 里发一条消息，Freecode 写好答案后再传回来。要读写文件、运行命令时，由你的编程软件来做。
 
-## 常见问题
+登录、额度和广告都在官方桌面端里，插件不读取你的登录信息。
 
-**提示“Freecode 桌面端没有对话在接任务”（503）**
-对话没有启动、已停下，或 Freecode 已退出。在原来的对话里发送“继续”，或新建对话重新发送启动语。
+## 用之前看一下
 
-**提示“Freecode 对话长时间没有交回结果”（504）**
-对话领取任务后 5 分钟没有动静。请到 Freecode 里看它是否停在审批、赞助卡片或额度提示上。
+- **Freecode 窗口要开着，别最小化，也别完全挡住。** 不然广告显示不出来，而广告是 Freecode 的收入来源。
+- **连续提问会慢一点。** Freecode 答完上一个，插件才会发下一个，可能要多等半分钟。
+- **插件发消息时，先别点 Freecode。** 一两秒就好。你没发出去的草稿，插件不会动。
+- **答案是一段一段出来的**，不是逐字出现。
+- **只支持文字**，不支持图片和文件。
+- **建议在 Freecode 里选 Ask for approval。** 这样 Freecode 自己要动文件或运行命令时，会先问你。
+- **在 Mac 上测试过**，Windows 和 Linux 还没有。
 
-**Freecode 说找不到 MCP 服务**
-确认连接器名称是 `freecode-bridge` 且已启用，并确认 Magpie 正在运行。
+这是非官方插件，账号风险自己承担。请只用自己的一个账号，不要轮换账号，不要转卖，也不要屏蔽广告，这些都是 [Freecode 条款](https://freecode.sh/terms)禁止的。
 
-**端口被占用**
-默认端口是 14336。在插件选项里修改 `port` 并重载插件后，需要把控制台显示的新地址重新填到 Freecode。
+## 遇到问题
+
+**为什么要重启 Freecode？**
+如果 Freecode 是你自己先打开的，插件连不上它，点连接时会重启一次。让插件来打开就不用重启。
+
+**提示找不到按钮，或者被弹窗挡住了**
+关掉 Freecode 里的弹窗，再试一次。
+
+**提示“停下了，但没有交回结果”**
+后面会写 Freecode 显示的原因，比如额度用完了。
+
+**提示请求太快**
+这是 Freecode 的限制。插件会自己等一会儿再试，还不行就过几分钟再用。
+
+**一直连不上**
+打开页面上的“高级设置”，照着里面的内容，在 Freecode 的 Plugins → Add MCP server 里手动填一次。
+
+**想在 Cherry Studio 等软件里直接用**
+“高级设置”里有接口地址和 API Key，填进去就行。
+
+其他问题请[提 issue](https://github.com/DaBinBinah/freecode-bridge/issues)，附上截图更好查。
 
 ## 安全
 
-- 服务只监听 `127.0.0.1`，并校验 Host、来源和密钥。
-- MCP 地址里含有随机密钥，请勿分享。密钥保存在 `~/.config/freecode-bridge/state.json`，仅本人可读。
-- MCP 只提供三个工具：`next_task`、`read_task` 和 `submit_result`，不能读写文件或运行命令。
-- 提示词和相关代码会发给 Freecode 及其模型服务。请勿发送密钥等敏感信息，并留意账号的 Data licensing 设置。
+- 插件只在你的电脑上运行，外面访问不到。
+- 连接后，Freecode 会开一个只限本机的调试端口（29336），插件靠它操作界面。这时电脑上的其他程序也能用这个端口，所以别在不信任的电脑上用。退出 Freecode，端口就关了。
+- 高级设置里的 API Key 和 Server URL 不要发给别人。
+- 你的提问和相关代码会发给 Freecode，别放密码、密钥这类内容。
 
-## 开发
+## English
 
-无第三方依赖，无需构建，Node ≥ 18。
+One click connects your own Freecode desktop app to the coding agents in [Magpie](https://usemagpie.ai). The plugin types each request into a Freecode chat, and the answer comes back over a local MCP server. Sign-in, quota and ads stay in the official app. Unofficial, use at your own risk, one personal account only.
 
 ```bash
-npm test
+magpie plugin add freecode-bridge
+magpie plugin login freecode   # enter: local
 ```
 
-## Author
-
-Made with ❤️ by **DaBin**. Questions, bug reports and ideas are welcome. Say hi on [X](https://x.com/yedabinbinah) or [open an issue](https://github.com/DaBinBinah/freecode-bridge/issues).
-
-- GitHub · [@DaBinBinah](https://github.com/DaBinBinah)
-- X (Twitter) · [@yedabinbinah](https://x.com/yedabinbinah)
-
-作者 **DaBin**，欢迎在 GitHub 或 X（推特）上找我反馈问题、交流想法，我会持续更新。也可以直接[提 issue](https://github.com/DaBinBinah/freecode-bridge/issues)。如果这个项目帮到了你，欢迎点个 ⭐。
+Then open **freecode-bridge** in the Magpie sidebar, click **连接 Freecode** (Connect), and pick a freecode model. Keep the Freecode window visible so its ads can show. Tested on macOS only.
 
 ## License
 

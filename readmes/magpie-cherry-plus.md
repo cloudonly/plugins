@@ -1,37 +1,63 @@
 # magpie-cherry-plus
 
-让 **Magpie 直接使用你的 Cherry Plus 订阅** 的供应商插件。它不是把请求转回 Cherry Studio：插件会自己**拉起浏览器登录**，为 Magpie 创建一把全新的设备密钥和独立 Cherry Cloud 会话；之后自己生成 Ed25519 v2 请求签名、自己轮换令牌、自己读取模型目录与共享额度。
+[![npm version](https://img.shields.io/npm/v/magpie-cherry-plus?color=cb3837&logo=npm)](https://www.npmjs.com/package/magpie-cherry-plus)
+[![test](https://github.com/MakeBlackSheepGreat/magpie-cherry-plus/actions/workflows/test.yml/badge.svg)](https://github.com/MakeBlackSheepGreat/magpie-cherry-plus/actions/workflows/test.yml)
+[![license](https://img.shields.io/github/license/MakeBlackSheepGreat/magpie-cherry-plus.svg)](LICENSE)
 
-Magpie 是唯一需要运行的程序。Cherry Studio 不需要保持运行；浏览器登录完成后，Cherry Studio 可以关闭、退出甚至卸载。只有“导入已有 Cherry Studio 登录”的兼容路径才会接触官方客户端的 `cherry-account.json`。
+把 **Cherry Plus** 订阅接入 [Magpie](https://github.com/yetone/magpie) 的供应商插件。插件通过独立的浏览器授权为本机创建专属 Ed25519 设备密钥和 Cherry Cloud 会话，直连获取实时模型目录、额度并完成推理；登录完成后 **Cherry Studio 无需继续运行**。
 
- > 非官方社区插件，与 Cherry Studio、Cherry AI、Magpie 官方无隶属关系。`0.2.x` 是独立浏览器直连实现；`0.1.0` 的本机 `:23333` 网关桥接已被替代。
+> 非官方社区插件，与 Cherry Studio、Cherry AI 或 Magpie 官方无隶属关系。
 
-## 安装、拉起浏览器登录、使用
+## 目录
+
+- [特性](#特性)
+- [环境要求](#环境要求)
+- [安装](#安装)
+- [登录](#登录)
+- [使用](#使用)
+- [模型目录](#模型目录)
+- [工作原理](#工作原理)
+- [配置项](#配置项)
+- [兼容导入已有会话](#兼容导入已有会话)
+- [令牌与网络](#令牌与网络)
+- [隐私与安全](#隐私与安全)
+- [故障排查](#故障排查)
+- [开发](#开发)
+- [发布](#发布)
+- [许可证](#许可证)
+
+## 特性
+
+- **独立设备会话**：通过浏览器授权创建新的设备密钥，不复制 Cherry Studio 的登录令牌。
+- **直连 Cherry Cloud**：设备签名请求与令牌续期由插件完成，不经过 Cherry Studio 本地网关。
+- **实时模型与权益**：按账号权益过滤模型目录，云端新增模型无需升级插件。
+- **真实额度展示**：读取账号共享额度池，在 Magpie 中显示套餐、到期日与剩余比例。
+- **可靠的令牌轮换**：每次请求读取最新 auth；访问令牌轮换导致 401 时，用新令牌重放一次。
+- **隐私优先**：凭据只保存在 Magpie 私有配置中，不写入仓库、日志或请求正文。
+
+## 环境要求
+
+- 已安装 [Magpie](https://github.com/yetone/magpie)（插件由 Magpie 自带的 Bun 运行）。
+- 拥有 Cherry Plus 权益的 Cherry Cloud 账号。
+- **首次浏览器登录**：本机已安装官方 Cherry Studio 客户端（仅用于在登录握手时读取其内置登录签名，无需启动），或通过 `CHERRY_STUDIO_APP_ASAR` / `CHERRY_STUDIO_CLIENT_SECRET` 指定；已有 `cherry-account.json` 时可走兼容导入。
+
+## 安装
+
+从 npm 安装（推荐）：
 
 ```powershell
 magpie plugin add magpie-cherry-plus
 magpie plugin login cherry-plus
 ```
 
-也可以直接从 GitHub 安装：`magpie plugin add github:MakeBlackSheepGreat/magpie-cherry-plus`，或克隆后就地加载（见下）。
-
-`magpie plugin login cherry-plus` 会让 Magpie 打开默认浏览器到 `accounts.cherryai.com.cn/desktop/authorize`。若浏览器已有 Cherry 登录，会自动确认；否则在浏览器里输入账号并确认授权。完成后浏览器显示“Cherry Plus 登录完成”，命令行输出：
-
-```text
-✓ signed in to Cherry Plus · its models are cherry-plus/<model>
-```
-
-在浏览器里可以确认这是独立授权，不需要先打开 Cherry Studio。CLI 若想自己打开链接，可加 `--no-open`，它会打印授权 URL；在 Magpie 图形界面的供应商登录按钮中则由 Magpie 直接打开浏览器。
-
-从 `0.1.x` 升级：
+也可以从 GitHub 安装：
 
 ```powershell
-magpie plugin logout cherry-plus
-magpie plugin add magpie-cherry-plus
+magpie plugin add github:MakeBlackSheepGreat/magpie-cherry-plus
 magpie plugin login cherry-plus
 ```
 
-也可以克隆后就地加载：
+或者克隆后就地加载：
 
 ```powershell
 git clone https://github.com/MakeBlackSheepGreat/magpie-cherry-plus.git
@@ -39,161 +65,170 @@ magpie plugin add .\magpie-cherry-plus
 magpie plugin login cherry-plus
 ```
 
-给 Agent 选模型（或在 Magpie Agent 页选择 Cherry Plus 下的模型）：
+## 登录
 
 ```powershell
-magpie codex cherry-plus/deepseek-v4.1-flash
+magpie plugin login cherry-plus
 ```
 
-## 请求链
+命令会让 Magpie 打开默认浏览器到 `accounts.cherryai.com.cn/desktop/authorize`。在浏览器中登录或确认授权后，命令行显示：
 
 ```text
-Agent → Magpie 网关(:3425) → cherry-plus 插件
-                              ├─ 自己生成的 Ed25519 设备密钥
-                              ├─ 每个请求的 v2 签名 + 新 Idempotency-Key
-                              ├─ 自己轮换 access / refresh（access 约 10 分钟）
-                              └─ → https://cloud.cherryai.com.cn/v1/... → Cherry Plus
+✓ signed in to Cherry Plus · its models are cherry-plus/<model>
+```
+
+- 浏览器不会自动弹出时，加 `--no-open`，手动打开命令打印的授权链接。
+- 登录完成后，Cherry Studio 可以关闭或退出；运行时不需要它。
+- 重新登录会创建新的设备密钥与会话。
+
+### 从旧版本升级
+
+```powershell
+magpie plugin logout cherry-plus
+magpie plugin add magpie-cherry-plus
+magpie plugin login cherry-plus
+```
+
+## 使用
+
+在 Magpie 的 Agent 页面选择 `Cherry Plus` 下的模型，或使用 CLI：
+
+```powershell
+# 选择模型（将 <model-id> 换成当前目录中的模型键）
+magpie codex cherry-plus/<model-id>
+
+# 查看账号与额度
+magpie quota cherry-plus
+```
+
+查看插件与登录状态：
+
+```powershell
+magpie plugin list
+magpie plugin --json
+```
+
+`magpie plugin --json` 包含其他供应商的信息，建议只筛选 `cherry-plus` 相关字段。
+
+## 模型目录
+
+模型列表每次从认证接口实时读取，并按当前账号权益过滤；下表为插件内置元数据中已知的模型示例，**实际可用模型与能力以实时目录为准**。
+
+| Magpie 模型键 | 线协议 `api.id` | 上下文 / 最大输出 | 推理档位 | 图片输入 |
+| --- | --- | --- | --- | --- |
+| `deepseek-v4.1-flash` | `deepseek-v4.1-flash` | 1,000,000 / 393,216 | none、low、high、max | 支持 |
+| `deepseek-v4.1-flash-1214` | `deepseek-v4.1-flash-1214` | 1,000,000 / 393,216 | none、low、high、max | 支持 |
+| `glm-5.3-flash` | `glm-5.3-flash` | 1,000,000 / 128,000 | low、high、max | 支持 |
+| `qwen3.8-flash` | `qwen3.8-flash` | 1,000,000 / 128,000 | — | 仅文本 |
+| `deepseek-v4.1-flash-free` | `deepseek-v4.1-flash(free)` | 1,000,000 / 384,000 | none、low、high、max | 支持 |
+
+`endpoint_type` 为 `openai-chat-completions` 时使用 `@ai-sdk/openai-compatible`，为 `anthropic-messages` 时使用 `@ai-sdk/anthropic`。目录不携带推理档位，插件为已知模型补充公开档位；新模型先使用保守默认能力。
+
+## 工作原理
+
+```text
+Agent → Magpie 网关 (:3425) → cherry-plus 插件
+                              ├─ 本机专属 Ed25519 设备密钥
+                              ├─ 每请求 v2 设备签名 + Idempotency-Key
+                              ├─ 自动轮换 access / refresh 令牌
+                              └─ → Cherry Cloud /v1/... → 模型
 
 Cherry Studio 不在请求链中。
 ```
 
-## 浏览器登录协议：插件自己做了什么
+浏览器登录与刷新令牌流程记录在 [docs/protocol.md](docs/protocol.md)。
 
-这一步完全复现了 Cherry Studio 首次登录的协议，而不是让用户手动复制 Token：
+## 配置项
 
-1. 插件生成新的 Ed25519 密钥对、随机 `state`、随机 PKCE `code_verifier` 及其 `SHA-256` challenge。
-2. 从本机系统标识复算官方 `machineCode`（仅保存域分离 HMAC 派生值），只镜像不暴露硬件 UUID。
-3. 在 `127.0.0.1` 随机端口启动一次性回环监听 `/cloud-auth/callback`，把端口放入 `POST /api/v1/desktop/authorizations` 请求。
-4. 创建与兑换这两个**登录前握手**请求需要官方桌面客户端内置的客户端 HMAC。插件在需要浏览器登录时**从本机合法安装的官方 Cherry Studio 资源中只读提取该登录签名到内存**，不把它硬编码进本仓库、不写入日志、不保存到 Magpie auth。
-   - 自动查找已安装的 `resources/app.asar`（Windows 常见安装位置、macOS `/Applications`、Linux `/opt`、`/usr/lib`）。
-   - Windows 便携版自动在桌面/下载等常见目录找 `Cherry-Studio-*-portable.exe`。Windows 自带 `tar.exe` 只把 `resources/app.asar` 临时解到系统临时目录，12 秒左右读完主进程入口中的登录签名，随后立即删除临时目录。实测这条自动发现路径在本机成功。
-   - 可以用 `CHERRY_STUDIO_APP_ASAR` 指向官方 `app.asar`；特殊环境下也可用 `CHERRY_STUDIO_CLIENT_SECRET` 传入本机已有的 64 位十六进制签名值。它只在登录过程中使用，绝不提交到 Git。
-5. Magpie 打开 `authorization_url`。浏览器完成登录/确认后重定向回 `127.0.0.1:<随机端口>/cloud-auth/callback`，带 `authorization_id`、`state`、`handoff_code`。
-6. 插件校验回环状态与 `state`，再向 `/api/v1/desktop/authorizations/{id}/exchange` 提交 `state`、`handoff_code`、`code_verifier`，兑换得到新设备的 access/refresh 对。
-7. Magpie 把新会话保存到自己的私有 `plugin-auth.json`。它不与官方 Cherry Studio 共用设备密钥，也不共用 refresh token，因此两个程序可以各用各自的独立会话。
+| 环境变量 / 选项 | 说明 |
+| --- | --- |
+| `CHERRY_STUDIO_APP_ASAR` | 指定官方 Cherry Studio 的 `resources/app.asar`，用于首次浏览器登录时读取客户端登录签名。 |
+| `CHERRY_STUDIO_CLIENT_SECRET` | 直接指定本机已有的客户端登录签名（64 位十六进制），仅登录握手使用。 |
+| `CHERRY_STUDIO_CREDENTIAL_FILE` | 指定兼容导入的 `cherry-account.json` 路径；显式路径不可用时不回退其他文件。 |
+| `CHERRY_STUDIO_USER_DATA` | 指定 Cherry Studio 的用户数据目录。 |
+| `CHERRY_PLUS_ACCOUNT_NAME` | 登录/导入时保存到 Magpie 的本地账号标签。 |
+| `options.accountLabel` | 插件选项中的本地账号标签，优先级高于环境变量。 |
 
-真实测试记录：`magpie plugin login cherry-plus` 自动拉起默认浏览器并完成授权；保存的登录记录 `hasCredentialPath=false`、有独立设备私钥与 refresh token；随后在 Cherry Studio 进程为 0 的情况下经 Magpie 推理成功，并真实触发了一次自动 refresh（新 refresh/access，有效期恢复到约 10 分钟）。
+## 兼容导入已有会话
 
-### 没有安装官方客户端时
+这是无法解析客户端登录签名时的回退路径，不是运行时依赖：
 
-浏览器登录的“创建授权/兑换”握手需要上述客户端签名。如果官方客户端资源完全不可用，但本机还有之前登录过的 `cherry-account.json`，`authorize` 会自动退回**导入已有会话模式**（见下节），仍能直连，不要求 Cherry Studio 运行。要纯浏览器首次登录且不提供 `CHERRY_STUDIO_APP_ASAR` / `CHERRY_STUDIO_CLIENT_SECRET`，请安装一次官方桌面版供读取其登录签名；不需要启动它。
+1. 从本机 Cherry Studio 的 `cherry-account.json` 导入已有设备会话，校验密钥匹配与未过期。
+2. 用该会话刷新令牌，并把轮换结果镜像回原文件，再保存到 Magpie。
+3. 发现顺序：`CHERRY_STUDIO_CREDENTIAL_FILE`（权威）→ `CHERRY_STUDIO_USER_DATA/Credentials/cherry-account.json` → 系统常见 Cherry Studio 数据目录。
 
-### 可选兼容路径：导入已有会话
+导入模式与 Cherry Studio 共用同一条会话，两个程序同时刷新可能互相挤下线；长期使用建议保持 Cherry Studio 关闭，或优先使用独立浏览器登录。
 
-当无法解析客户端签名时，插件会尝试读取官方登录过的 `cherry-account.json`：
+## 令牌与网络
 
-1. 校验 Ed25519 私钥派生公钥与保存的公钥一致、会话未过期。
-2. 用已有设备会话调用 signed refresh，立即把新 refresh token 镜像回原文件，然后保存到 Magpie。
-3. 发现顺序：`CHERRY_STUDIO_CREDENTIAL_FILE`（权威，写错不回退）→ `CHERRY_STUDIO_USER_DATA/Credentials/cherry-account.json` → 常见 `%APPDATA%\CherryStudio...` 和便携版 `data\Credentials\cherry-account.json` → macOS/Linux 对应位置。
+- access token 有效期约 10 分钟，`refreshLead=120` 秒；Magpie 在到期前调用插件的 `auth.refresh` 并持久化轮换结果。
+- 每个推理请求都会重新读取宿主当前 auth。旧 access 在轮换窗口内返回 401 时，如果宿主已提供新 access，插件使用**同一请求体与幂等键**重放一次，不循环重试。
+- 推理请求只允许发往官方 Cherry Cloud origin 的 `POST /v1/chat/completions` 与 `POST /v1/messages`；插件会移除入站凭据、Cookie、Magpie 头后重新签名。
+- 会话被撤销或过期时，重新执行 `magpie plugin login cherry-plus`。
 
-导入模式是兼容/救急路径：它使用的是与 Cherry Studio 同一台的设备会话。Cherry Studio 只在启动时加载 refresh token 到内存，不协调外部轮换；长期使用时请保持 Cherry Studio 关闭，或优先使用插件独立的浏览器会话。浏览器模式创建的独立会话不受此限制。
+## 隐私与安全
 
-## 账号显示名与真实额度
+- 浏览器模式创建的设备私钥、access/refresh token 只保存在 Magpie 私有的 `plugin-auth.json`；不会写入仓库或日志。
+- 不读取 Cherry Studio 的 `cherry-account.json`（除非显式走兼容导入）；不抓取浏览器 Cookie，不复用官方登录态。
+- 登录客户端签名只在内存中用于授权握手，不硬编码在仓库中，也不保存到 auth 或日志。
+- 回环回调只监听 `127.0.0.1` 随机端口；校验 `state`、`authorization_id`、`handoff_code`，PKCE verifier 不出现在 URL 中。
+- 插件不伪造额度、不绕过权益/限流，429/QUOTA_EXHAUSTED 原样返回。
 
-之前 Magpie 卡片只有 “Signed in”、没有账号名与额度。现在：
-
-- **账号标签**：浏览器/导入回调读取 `/api/v1/account` 的 `display_name`。桌面 API 只给脱敏值（通常是掩码手机号）；可用下面的非敏感本地别名覆盖。插件把标签保存为 `auth.accountId` / `displayName`，Magpie 卡片、`magpie quota` 和 `/v1/magpie/accounts` 都会显示。
-- **真实用量**：`auth.usage` 读取认证的 `/api/v1/account` 顶层 `quota_pools`，例如 `Plus 月度共享额度`、`limit_units=160000000`、`used_units=898`、`currency=CNY`、`next_recovery_at=2027-01-17T15:59:59Z`。插件按真实比值返回 Magpie window，卡片显示“剩余 100% · 覆盖 4 个模型”，套餐取权益 `plan_name= Cherry Plus`，到期日取 `expires_at`。没有数据时不编造数字。
-
-自定义本机账号标签（只影响导入时保存到 Magpie 的记录，不进仓库/代码）：
-
-```powershell
-$env:CHERRY_PLUS_ACCOUNT_NAME = "我的 Cherry Plus"
-magpie plugin login cherry-plus
-Remove-Item Env:CHERRY_PLUS_ACCOUNT_NAME
-```
-
-或在 `plugins.json` 的条目加 `"options": {"accountLabel": "我的 Cherry Plus"}`。查看状态：`magpie quota cherry-plus`、`magpie plugin --json`（只筛选 `cherry-plus`，其他供应商可能含账号信息）。
-
-## 模型目录（2026-12-17 实测）
-
-认证请求 `/v1/models?limit=1000&catalog=full` 实际返回 8 项：4 个 Plus 付费模型、1 个独立免费模型、3 个尚未激活的 AMD 模型。插件按 `/api/v1/account` 权益过滤 `activation_required`，最终暴露 5 个可用模型：
-
-| Magpie 模型键 | 线协议 `api.id` | 显示名 | 上下文 / 最大输出 | 工具 | 推理档位 | 图片输入 |
-| --- | --- | --- | --- | --- | --- | --- |
-| `deepseek-v4.1-flash` | `deepseek-v4.1-flash` | DeepSeek V4.1 Flash 1017 | 1,000,000 / 393,216 | 支持 | none、low、high、max | 支持 |
-| `deepseek-v4.1-flash-1214` | `deepseek-v4.1-flash-1214` | DeepSeek V4.1 Flash 1214 | 1,000,000 / 393,216 | 支持 | none、low、high、max | 支持 |
-| `glm-5.3-flash` | `glm-5.3-flash` | GLM 5.3 Flash | 1,000,000 / 128,000 | 支持 | low、high、max | 支持 |
-| `qwen3.8-flash` | `qwen3.8-flash` | Qwen 3.8 Flash | 1,000,000 / 128,000 | 支持 | — | 仅文本 |
-| `deepseek-v4.1-flash-free` | `deepseek-v4.1-flash(free)` | DeepSeek V4.1 Flash 1214 Free | 1,000,000 / 384,000 | 支持 | none、low、high、max | 支持 |
-
-实际 `endpoint_type` 为连字符 `openai-chat-completions` 或 `anthropic-messages`（也兼容下划线）。映射：OpenAI Chat → `@ai-sdk/openai-compatible`；Anthropic → `@ai-sdk/anthropic`。能力来自实时 `capabilities`；目录不携带推理档位，已观察模型的公开档位在 [src/core.mjs](src/core.mjs) 的 `KNOWN_MODELS` 补充，新未知模型先不带档位。Magpie host 会覆盖顶层模型 id，因此原始线协议 id 存在 `api.id`，括号 `(free)` 必须保留。
-
-## 令牌生命周期
-
-- access token 实测 `expires_in=600` 秒。`refreshLead=120` 秒，由 Magpie 在到期前调用插件 `auth.refresh` 并持久化。
-- refresh 旋转 access 与 refresh；失败/网络断连/`409 REQUEST_REPLAYED` 在服务端短宽限内用新时间戳和请求 id 重签名重试。错误不带响应体或令牌。
-- loader 每次请求都重新读取宿主当前的 auth；若携带旧 access 的请求返回 401，而宿主已轮换出不同的 access，会用同一请求体与幂等键重放一次。仍失败则把 401 原样返回，不循环重试。
-- 插件对**浏览器创建的独立会话**不读写 Cherry Studio 凭证文件。`auth.refresh` 只更新 Magpie 私有登录记录。
-- 对可选导入的会话才同步镜像回 `cherry-account.json`，并存在上述双客户端并发限制。
-- 会话被服务端撤销/彻底过期时，重新运行 `magpie plugin login cherry-plus` 再做一次浏览器授权即可。
-
-## 已运行验证
-
-环境：Magpie 0.1.6649（Windows）、Cherry Studio 2.2.8 便携版仅用于测试客户端签名提取、Node 24.11.1（测试）。
-
-- `npm test`：**21 项通过**，含 HMAC 测试向量、真实 Ed25519 verify、带模拟服务器的回环回调/PKCE 校验、客户端签名解析、令牌刷新重试、目录/额度映射、插件导入与浏览器回调钩子。
-- 真实独立浏览器登录成功并自动保存新设备会话；Cherry Studio 进程 0 个、23333 无监听时，经 Magpie 调用 `cherry-plus/deepseek-v4.1-flash` 非流式 `HTTP 200`、`finish_reason: stop`、正文 `PONG`，usage 带 reasoning token 明细。
-- 同一阶段 `stream: true` 返回 `text/event-stream`，增量内容 `1 2 3 4 5`、收到 `[DONE]`。
-- 真实强制到期测试：`magpie quota cherry-plus` 触发自动 refresh，refresh/access 指纹变化，有效期恢复约 600 秒；额度卡显示账号别名、`Cherry Plus`、`Plus 月度共享额度`、“剩余 100% · 覆盖 4 个模型”。
-
-## 隐私、安全与网络约束
-
-- 仓库从不包含真实凭证、token、个人昵称/手机号、设备 UUID、机器码、HAR、截图或厂商内置签名密钥值；测试只用临时生成的密钥与 `Tester` 等合成数据。
-- 运行时敏感数据：浏览器模式的独立会话与设备私钥只保存在 Magpie 私有 `plugin-auth.json`。导入模式另外同步官方 `cherry-account.json`。保护用户目录。
-- 从官方客户端提取的客户端 HMAC 签名只在一次浏览器登录的内存闭包中使用；不输出、不落盘到仓库或 auth。
-- Cloud origin 严格白名单两个官方 HTTPS origin；请求不得换 origin、`redirect:"error"`。推理 loader 只允许 `POST /v1/chat/completions`、`/v1/messages`，每次新 `Idempotency-Key`，对实际发送字节签名/哈希，无固定总时长（流式可长跑，跟随 AbortSignal）。
-- `cloudRequest` 总会清除调用方带来的 `Authorization`、proxy auth、`x-api-key`、`Cookie`、`Origin`、`Referer`、`x-magpie-*`、`cherry-*`、幂等键后再重建。
-- 回环回调只监听 `127.0.0.1` 随机端口；校验 `state`、`authorization_id`、一次性 `handoff_code`；PKCE verifier 从不出现在 URL；授权 URL 仅接受官方 HTTPS 域名；超时/取消关闭监听。不回显令牌、不记录请求正文。
-- 不绕过权益/额度/限流，429/QUOTA_EXHAUSTED 原样返回，不自动重放计费请求。
-
-更多见 [SECURITY.md](SECURITY.md)、[AGENTS.md](AGENTS.md)、[docs/protocol.md](docs/protocol.md)。
+漏洞与隐私问题请通过仓库的 GitHub Security Advisories 私下报告；详见 [SECURITY.md](SECURITY.md)。
 
 ## 故障排查
 
 | 现象 | 处理 |
 | --- | --- |
-| 浏览器没有弹出 | 运行 `magpie plugin login cherry-plus --no-open`，手动打开打印的 `https://accounts.cherryai.com.cn/desktop/authorize?...`；确保该 URL 未被修改。 |
-| 浏览器授权后超时/报窗口未登录 | 在打开的浏览器中登录或确认 Cherry Cloud；不要关闭浏览器标签，直到看到“Cherry Plus 登录完成”。重试登录会生成新的 `state` 与设备密钥。 |
-| 首次解析签名耗时较长或失败 | Windows 便携版首次约 12 秒只读解包；确保 `%TEMP%` 有足够空间。安装版通常直接读 `app.asar` 更快。也可设 `CHERRY_STUDIO_APP_ASAR` 指向官方 `app.asar`。若本机已有 `cherry-account.json`，自动回退导入；若两者均无，则无法完成首次登录握手。 |
-| 卡片没有账号名 / 暂无额度 | 旧版 `0.1.x` 占位记录没有账号与 usage。`magpie plugin logout cherry-plus` 后升级并重新 login。默认显示 Cloud 脱敏标签；用 `CHERRY_PLUS_ACCOUNT_NAME` 指定本地别名。 |
-| 仍报 `23333` 连接失败 | 运行旧桥接代码或旧登录。确认更新到 `0.2.2`，`magpie plugin --json` 中 API 是 `https://cloud.cherryai.com.cn/v1`。 |
-| HTTP 401 `AUTH_REQUIRED` / `SESSION_EXPIRED` | 轮换瞬间失效的在途请求会由 loader 自动用新 auth 重放一次；若仍失败或会话被撤销/过期，重跑 `magpie plugin login cherry-plus`。导入模式若原会话 revoked，需要重新在 Cherry Studio 登录后再导入。 |
-| HTTP 429/QUOTA_EXHAUSTED | 服务端额度或限流决定；查看 Magpie 额度卡/Cherry 原页面，插件不重放计费请求。 |
-| 模型返回 400 `Invalid model format` | 使用当前版本映射的 `api.id`；检查 `magpie plugin --json` 的 `apiId`。不要给原始 id 添加旧网关的 `cherryai-subscription:` 前缀。 |
+| 浏览器没有弹出 | 运行 `magpie plugin login cherry-plus --no-open`，手动打开打印的授权链接。 |
+| 授权超时或未确认 | 在浏览器中完成登录后重试，不要关闭标签页直到看到完成页。 |
+| 找不到客户端登录签名 | 安装一次官方 Cherry Studio，或设置 `CHERRY_STUDIO_APP_ASAR` / `CHERRY_STUDIO_CLIENT_SECRET`；已有 `cherry-account.json` 时会尝试兼容导入。 |
+| 提示无法连接 `:23333` | 仍在运行旧版本桥接代码；更新到 `0.2.x` 并重新登录。 |
+| 401 / 登录失效 | 插件会自动重放一次轮换窗口内的 401；若会话已撤销或过期，重新登录。 |
+| 429 / QUOTA_EXHAUSTED | 查看 Cherry Cloud 账号额度或限流提示；插件不会重放计费请求。 |
+| 400 `Invalid model format` | 更新到最新版插件，并使用当前目录中的 `api.id`，不要添加旧网关前缀。 |
+| 模型列表为空或缺少模型 | 检查账号权益是否包含该模型；模型目录按实时权益过滤。 |
 
 ## 开发
 
-无运行时 npm 依赖，只用 Node/Bun 标准库；Node 22+ 用于测试，Magpie 自带 Bun 运行插件。
+无运行时 npm 依赖，使用 Node.js 标准库；测试需要 Node.js 22+。
 
 ```powershell
 npm test
 npm run check
 ```
 
-### 发布到 npm
-
-包名是 `magpie-cherry-plus`，`publishConfig` 已指向 `https://registry.npmjs.org/` 且为 public。首次发布（尚无包时 OIDC 不可用）需要本机登录后手动执行：
-
-```powershell
-npm login --registry=https://registry.npmjs.org
-npm publish
-```
-
-首次发布后，在 npmjs.com 的包设置里添加 Trusted Publisher（GitHub Actions / `MakeBlackSheepGreat` / `magpie-cherry-plus` / `publish.yml`），之后推送 `v*` tag 会由 `.github/workflows/publish.yml` 自动发布，不需要保存长期 token。
+目录结构：
 
 ```text
-index.mjs                唯一导出 CherryPlusPlugin；测试通过 ._internal 取辅助函数
-src/cloud.mjs            机器码、Ed25519 v2 签名、凭证解析/镜像、refresh、受限 Cloud 请求
-src/browser-login.mjs    浏览器授权、回环回调、PKCE/HMAC、官方签名运行时提取
-src/core.mjs             模型/能力/额度映射、Magpie/OpenCode 钩子与兼容导入
-test/core.test.mjs       21 项单元/模拟集成测试
-docs/protocol.md         协议逆向规格、真实字段与证据
-AGENTS.md                给代码 Agent 的维护规则与验收清单
-SECURITY.md              隐私与漏洞报告约定
+index.mjs                 Magpie 插件入口，唯一导出 CherryPlusPlugin
+src/cloud.mjs             机器码、Ed25519 v2 签名、令牌刷新、受限 Cloud 请求
+src/browser-login.mjs     浏览器授权、PKCE/HMAC、回环回调与登录签名解析
+src/core.mjs              模型/权益/额度映射与 Magpie 钩子
+test/core.test.mjs        单元与模拟集成测试
+docs/protocol.md          协议规格与实现说明
+SECURITY.md               隐私与漏洞报告约定
+AGENTS.md                 维护者与代码 Agent 约定
 ```
 
-本地开发先 `magpie plugin logout cherry-plus`，`magpie plugin add <仓库绝对路径>`，再 `magpie plugin login cherry-plus`。修改后桌面 Magpie 可能持有旧宿主，插件页关开或重新 CLI 登录。验收只做少量真实推理，避免消耗额度；敏感测试材料不写入仓库。
+本地开发安装：
+
+```powershell
+magpie plugin logout cherry-plus
+magpie plugin add .\magpie-cherry-plus
+magpie plugin login cherry-plus
+```
+
+修改代码后，桌面 Magpie 可能仍持有旧插件进程；在插件页关开插件，或重新执行登录。
+
+## 发布
+
+版本号同时写入 `package.json` 的 `version` 与 README。提交后创建并推送 `v*` tag，`.github/workflows/publish.yml` 会运行测试并通过 npm Trusted Publishing（OIDC）自动发布，不需要在仓库中保存 npm token：
+
+```powershell
+git tag v0.2.3
+git push origin v0.2.3
+```
 
 ## 许可证
 
