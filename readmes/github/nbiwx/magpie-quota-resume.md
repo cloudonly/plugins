@@ -1,6 +1,6 @@
 # Magpie 额度续跑
 
-`magpie-quota-resume` 是一个 Magpie 插件。它观察指定 Codex 账号的 5 小时额度，在额度耗尽并到达重置时间后，经 Magpie 网关发送一次续跑请求。
+选择一个本机 Codex 主会话，在 5 小时额度恢复后，向该会话发送一次续跑指令。默认关闭。
 
 ## 工作方式
 
@@ -11,7 +11,13 @@
 5. 请求成功返回 `id` 后，把它保存为下一次的 `previous_response_id`。同一个重置周期只自动发送一次。
 6. 429、网络拒绝和 5xx 按配置重试；401、403、400 等确定性错误会停止。超时等无法判断请求是否已到达网关的情况会锁定，要求用户确认后才能再次启用。
 
-插件只发送 Responses API 请求，不附加工具，也不会接管已经运行的 Codex CLI、IDE 或 Magpie 会话。要让模型延续同一条上下文，需要配置 `previous_response_id`，或者把必要上下文写进续跑提示。它不能代替编码代理执行文件修改。
+以上网关发送流程适用于高级 API 模式。原生会话模式通过本机 Codex CLI 在原目录执行 `codex exec --sandbox workspace-write resume --json <线程 UUID> -`，会消耗额度并可修改项目文件。喜鹊选中的账号仅用于监控，请自行确认本机 CLI 使用同一账号。会话标题和目录用于本地选择，配置会保存线程 ID 和目录。
+
+## 在喜鹊内更新
+
+通过 GitHub 默认分支安装后，在「插件 → 已安装」启用「额度续跑」，点击「全部更新」或在插件详情开启「自动更新」。喜鹊按分支最新提交检查更新，GitHub 查询有十分钟缓存。更新后在页面核对版本和绑定的任务。
+
+固定到提交的安装来源不会跟随主分支。本地文件夹来源需要更新该目录内容后关闭再开启插件。不要删除本地状态目录。
 
 ## 安装
 
@@ -37,7 +43,7 @@ magpie plugin add /absolute/path/to/magpie-quota-resume
 
 ```sh
 mkdir magpie-quota-resume
-tar -xzf magpie-quota-resume-0.1.3.tgz -C magpie-quota-resume
+tar -xzf magpie-quota-resume-0.2.2.tgz -C magpie-quota-resume
 magpie plugin add /absolute/path/to/magpie-quota-resume/package
 ```
 
@@ -46,10 +52,12 @@ magpie plugin add /absolute/path/to/magpie-quota-resume/package
 ## 首次配置
 
 1. 打开 Magpie 的“额度续跑”页面。
-2. 选择 Codex 账号和模型。
-3. 填写续跑提示。已有 Responses API 上下文时填写 `previous_response_id`，否则先用一段包含任务背景的提示。
-4. 先点“试发一次”验证账号、模型和提示确实可用。试发会真实消耗一次额度。
-5. 再启用自动续跑。自动续跑只在观察到 5 小时额度耗尽后生效，额度充足时不会发送。
+2. 选择监控账号，点击「立即检查」。预计耗尽时间按本窗口已用比例和读数时间线性估算，缺少开始时间时用重置时间倒推五小时。用量速度变化会影响预测。
+3. 点击「读取会话」，按标题、时间、目录选择一项。插件结合喜鹊 sessions 和本机 Codex 记录筛选主会话。喜鹊服务需要能访问同一用户的 Codex 数据目录、CLI 和项目。
+4. 保存后启用并二次确认。监控期间显示有条件的最早时间。达到阈值且所选会话有额度中断记录时才排期。若日志缺少错误记录，只有确定该任务已因额度停止时才勾选手动确认并启用。
+5. 重置后需有新读数确认恢复。任务有新活动会取消本次执行。成功一轮后停止。保持喜鹊服务运行。
+
+高级 API 模式需要模型及已有的 `previous_response_id`，试发会消耗额度。
 
 凭据仍由 Magpie 管理。插件不读取 Codex 登录文件，也不需要 OpenAI API key。
 
@@ -81,7 +89,7 @@ magpie plugin options magpie-quota-resume '{"port": 18422}'
 - 请求发送前写入“发送中”状态。进程在请求途中退出后，重启不会自动重发。
 - 每个额度周期使用稳定的幂等键；响应 ID 和输出预览只保存在本地状态中。
 - 日志不记录提示正文、响应正文或凭据。
-- 请求设置 `tools: []`，并设置最大输出 token，避免插件触发工具执行或无限输出。
+- API 模式设置 `tools: []` 和最大输出 token。原生模式使用本机 Codex 工具和工作区写入沙盒。
 
 ## 开发
 

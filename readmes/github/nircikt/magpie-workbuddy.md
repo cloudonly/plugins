@@ -5,15 +5,15 @@ Hardened fork of the WorkBuddy provider plugin for magpie. Provider ids are unch
 Install (authoritative spec):
 
 ```powershell
-magpie plugin rm github:nircikt/magpie-workbuddy#v0.1.10
-magpie plugin add github:nircikt/magpie-workbuddy#v0.1.11
+magpie plugin rm github:nircikt/magpie-workbuddy#v0.1.14
+magpie plugin add github:nircikt/magpie-workbuddy#v0.1.15
 magpie provider on workbuddy
 magpie provider on workbuddy-ai
 ```
 
 Back up `plugin-auth.json`, `providers.json`, `plugins.json`, `limit-notices.json` before switching. Verify with `magpie plugin list`, `magpie providers`, `magpie provider test workbuddy`, `magpie provider test workbuddy-ai`, `magpie models`. Model counts are account/config dependent (CN typically 25, global 34).
 
-Development: `node scripts/check.mjs && node --test tests/*.test.mjs`. Release gate: `node scripts/verify-release.mjs . v0.1.11`.
+Development: `node scripts/check.mjs && node --test`. Release gate: `node scripts/verify-release.mjs . v0.1.15`.
 
 ## Rate limits and how 0.1.9 answers them
 
@@ -43,9 +43,11 @@ The China build's desktop app has sent an `X-Device-Token` header since its 5.13
 
 Prerequisite, on the machine running magpie: the **China build** of the WorkBuddy desktop app, in a version that ships `native/turing-sdk` (the 5.13.x line does). When it is absent the layer stays off: nothing is attached, and requests are byte for byte what 0.1.9 sends. A module from the international build is treated like a missing one. `workbuddy-ai` and API-key sign-ins never carry the header.
 
-Nothing here is allowed to cost a sign-in. If a chat or speech request that carried the token is answered `401`, the same request goes once more without it before any sign-in is renewed, and when the config or meter calls meet a `401` they drop it there; in every case no other token is minted for ten minutes. A token this gateway won't take can therefore never be what renews the account into `12153` — at worst the first request is answered a moment later.
+Nothing here is allowed to cost a sign-in. If a chat or speech request that carried the token is answered `401`, the same request goes once more without it before any sign-in is renewed, and when the config or meter calls meet a `401` they drop it there; the refusing route goes without one for ten minutes and the other routes pause for two. A token this gateway won't take can therefore never be what renews the account into `12153` — at worst the first request is answered a moment later.
 
-0.1.11 hardens that contract: the config and meter calls also send the request once without the header before blaming the token, so a genuine sign-in refusal is never misread as the token's fault. A missing app is re-checked every 60 seconds rather than cached forever, several installs prefer the China build's module, a module that fails to load or changes ABI is re-resolved, and the worker forwards read-only system variables (for the native module's device fingerprint) while still never forwarding token or proxy variables. Its default `WORKBUDDY_DEVICE_TOKEN_VERSION` is `5.13.2`, matching the CN desktop line that ships `native/turing-sdk`. Login and refresh endpoints deliberately do not carry the header: they are WorkBuddy's own sign-in path and are not claimed to be token-gated.
+0.1.11 hardens that contract: the config and meter calls also send the request once without the header before blaming the token, so a genuine sign-in refusal is never misread as the token's fault. A missing app is re-checked every 60 seconds rather than cached forever, several installs prefer the China build's module, a module that fails to load or changes ABI is re-resolved, and the worker forwards read-only system variables (for the native module's device fingerprint) while still never forwarding token or proxy variables. Its default `WORKBUDDY_DEVICE_TOKEN_VERSION` is `5.13.2`, matching the CN desktop line that ships `native/turing-sdk`.
+
+0.1.12 closes the remaining discovery and routing gaps: a found module is re-resolved every ten minutes and every structural refusal (including a foreign or unreadable build) invalidates its path, so installing or updating the desktop app while magpie runs takes effect without a reload. The cache ceiling drops from four to three minutes because the module may hand back an already cached token. Login and refresh endpoints still carry no header by default — a refresh token is one-shot, so guessing can revoke the sign-in (`12153`); if a route is measured to require the header, list it in `WORKBUDDY_DEVICE_TOKEN_AUTH_PATHS` (`/v2/plugin/auth/token/refresh` by default empty). A `14018` "Credits exhausted" refusal drops the cached credits read so routing re-checks live package state instead of spending calls on stale credit. `MAGPIE_NODE_PATH` and `WORKBUDDY_DEVICE_TOKEN_PUMP` let Bun hosts and macOS installs point at their own binaries.
 
 Turn the layer off per provider with the `device_token` option (`false`), or for the whole host with `MAGPIE_WORKBUDDY_DEVICE_TOKEN=0`. Everything else is optional; the environment variables are read from the environment magpie itself was started with.
 
@@ -55,16 +57,18 @@ Turn the layer off per provider with the `device_token` option (`false`), or for
 | `WORKBUDDY_DEVICE_TOKEN_SDK` | a `native/turing-sdk` directory to use instead of searching the default install locations |
 | `WORKBUDDY_DEVICE_TOKEN_APP`, `WORKBUDDY_APP_PATH` | an app install root to search first |
 | `WORKBUDDY_DEVICE_TOKEN_VALUE` | a token pasted in by hand: sent as given, never cached — for verification or an emergency |
-| `WORKBUDDY_DEVICE_TOKEN_NODE` | the node binary the worker runs on (default: this one when it is `node`, otherwise `node` from `PATH`) |
+| `WORKBUDDY_DEVICE_TOKEN_NODE`, `MAGPIE_NODE_PATH` | the node binary the worker runs on (default: this one when it is `node`, then common install locations, then `node` from `PATH`) |
 | `WORKBUDDY_DEVICE_TOKEN_TIMEOUT_MS` | mint timeout, 1000–60000 ms, default 15000 |
 | `WORKBUDDY_DEVICE_TOKEN_PRODUCT` / `_VERSION` / `_CHANNEL` | what the module is configured as: `WorkBuddy` / `5.13.2` / `109144` |
 | `WORKBUDDY_DEVICE_TOKEN_KEYCHAIN=1` | lets the module use the system keychain item instead of only what it is given |
+| `WORKBUDDY_DEVICE_TOKEN_PUMP` | path to a compiled macOS `turing-pump.node` (default: beside the worker) |
+| `WORKBUDDY_DEVICE_TOKEN_AUTH_PATHS` | comma-separated sign-in/refresh paths that carry `X-Device-Token`; empty by default, add only measured routes |
 | `WORKBUDDY_DEVICE_TOKEN_DEBUG=1` | prints why a mint failed to the console — the reason, never the token |
 
 Diagnose it with `node scripts/device-token-probe.mjs` (`npm run device-token`): it names the module it found and its variant, the platform, whether the macOS pump is built, and what a mint returns. `--no-mint` stops before calling the module, `--json` prints the same as one object.
 
-Two properties are deliberate. First, the token is a credential for this machine's session, so it lives only in memory — in the child while it is minted, and in the plugin's cache for at most 4 minutes of a token that lives about 5; it is never written to a file and never logged, and a token handed in through `WORKBUDDY_DEVICE_TOKEN_VALUE` is not cached either. Second, nothing is bundled: the module used is the one the app installed, no third-party implementation is copied, and the mint runs in a child process behind a watchdog (15 s by default, then a forced kill 3 s later), so a hung or crashing native module cannot stall the plugin host. Both boundaries hold together — if the module is missing, foreign or the call fails, the request goes out exactly as before.
+Two properties are deliberate. First, the token is a credential for this machine's session, so it lives only in memory — in the child while it is minted, and in the plugin's cache for at most 3 minutes of a token that lives about 5; it is never written to a file and never logged, and a token handed in through `WORKBUDDY_DEVICE_TOKEN_VALUE` is not cached either. Second, nothing is bundled: the module used is the one the app installed, no third-party implementation is copied, and the mint runs in a child process behind a watchdog (15 s by default, then a forced kill 3 s later), so a hung or crashing native module cannot stall the plugin host. Both boundaries hold together — if the module is missing, foreign or the call fails, the request goes out exactly as before.
 
-On macOS only, the module delivers its answer onto the main thread's CFRunLoop, which a plain Node process never runs. Build the small pump once on that machine — `bash scripts/build-turing-pump.sh` (needs clang from the Xcode command line tools) writes `lib/turing-pump.node` beside the worker — and the worker turns the loop while it waits; without the pump the feature stays off on macOS rather than hanging. **Windows and Linux need none of this**: no pump is built or loaded there, and the module is called directly in the child process.
+On macOS only, the module delivers its answer onto the main thread's CFRunLoop, which a plain Node process never runs. Build the small pump once on that machine — `bash scripts/build-turing-pump.sh` (needs clang from the Xcode command line tools) writes `lib/turing-pump.node` beside the worker, or `bash scripts/build-turing-pump.sh -o /path/to.node` and set `WORKBUDDY_DEVICE_TOKEN_PUMP`. **Build it in the directory magpie actually loads**, `~/.config/magpie/plugins/node_modules/@nircikt/magpie-workbuddy`, not in a separate source checkout: the pump is loaded relative to the installed worker. Without the pump the feature stays off on macOS rather than hanging. **Windows and Linux need none of this**: no pump is built or loaded there, and the module is called directly in the child process.
 
 See `ERROR-CODES.md` for the error contract and `CHANGELOG.md` for release notes.
