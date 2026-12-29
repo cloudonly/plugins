@@ -32,6 +32,14 @@ magpie provider on marvis
 
 ## 提供的模型
 
+> [!IMPORTANT]
+> **模型实际对应关系与上下文上限**
+>
+> - `deepseek-v4-flash-official` 实际是 `deepseek-v4.1-flash-1214`
+> - `deepseek-v4.1-flash-official` 实际是 `deepseek-v4.1-flash-1017`
+>
+> 若用最新版插件时遇到 429（限流 / 风控），请把你的 Agent 上下文上限调到 **500K**（实测稳定）；上下文到 900K+ 时会触发 429。
+
 模型列表（模型列表里以 `marvis/` 开头，模型名就是上游 `api.id`）：
 
 - `deepseek-v4.1-flash-external`
