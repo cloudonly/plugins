@@ -133,9 +133,14 @@ curl -X POST http://服务器:8444/api/login \
 curl -X POST http://服务器:8444/api/authorizations \
   -H "content-type: application/json" \
   -d '{"token":"xxx","models":[{"provider":"anthropic","model":"anthropic/claude-opus-5-6","name":"Claude Opus 5.6"}]}'
+
+# 退出登录：平台会把该用户的 magpie 渠道启用开关自动关闭并标记离线
+curl -X POST http://服务器:8444/api/logout \
+  -H "content-type: application/json" \
+  -d '{"token":"xxx"}'
 ```
 
-插件每 15 秒发一次心跳 ping，中继在认证成功和每次心跳时会把在线时间上报给平台，平台按 45 秒内是否有心跳判断连接状态。
+插件每 15 秒发一次心跳 ping，中继在认证成功和每次心跳时会把在线时间上报给平台，平台按 45 秒内是否有心跳判断连接状态。退出登录会通知中继把渠道的“启用”自动关掉；之后用户重新登录并连上中继时，只有因为是“退出登录”被关掉的渠道才会自动恢复启用，超管手动关闭的不会被自动打开。
 
 ## 自建 relay
 

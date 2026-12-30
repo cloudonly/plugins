@@ -2,7 +2,7 @@
 
 把 [Hollow API](https://hollowapi.cv)（new-api 架构的中转站）接进
 [magpie](https://usemagpie.ai)：登录 API key 后，Hollow 的模型以
-`hollow/<模型名>` 出现在 magpie 里，用量卡显示服务器的真实余额。
+`hollow/hollow-<模型名>` 出现在 magpie 里，用量卡显示服务器的真实余额。
 
 ## ⚠️ 使用前先看：自动轮换
 
@@ -16,8 +16,12 @@
   或者 Hollow 不可用时请求被自动转到你 magpie 里的其他模型/provider。
   这是 magpie 的路由行为，不是插件私自调用——但结果就是：
   **你以为在用 A 模型，实际可能已经切到 B 了。**
+- v0.2.0 起模型名加了 `hollow-` 前缀（如 `hollow/hollow-gpt-6.2-sol`）。
+  原因：magpie 会把两个以上 provider 都提供的同名模型自动组成
+  auto 路由组并轮换，旧版模型名和别家撞名，装上插件就可能把你
+  固定用的模型劫持进轮换。加前缀后不再撞名。
 - 不想被自动切换的话：给 agent **固定指定模型**（如
-  `hollow/gpt-6.2-sol`），并在 magpie 的路由设置里关掉自动切换/
+  `hollow/hollow-gpt-6.2-sol`），并在 magpie 的路由设置里关掉自动切换/
   故障转移，或者把 Hollow 排除在自动路由池之外。只加一个 key 时，
   账号间轮换也不会发生。
 - 额度不是无限的：每日免费额度（UTC 零点重置）加额外余额，
@@ -73,7 +77,7 @@ key 就是多一个轮换账号。
 
 A [magpie](https://usemagpie.ai) provider plugin for
 [Hollow API](https://hollowapi.cv), a new-api based relay. Sign in with
-an API key and Hollow's models appear in magpie as `hollow/<model>`,
+an API key and Hollow's models appear in magpie as `hollow/hollow-<model>`,
 with the usage card showing the server's real balance.
 
 ## ⚠️ Read first: automatic rotation
@@ -92,8 +96,13 @@ Use it with care.**
   magpie's routing, not the plugin calling things on its own — but the
   effect is the same: **you may think you are on model A while the
   request actually went to model B.**
+- Since v0.2.0 model names carry a `hollow-` prefix (e.g.
+  `hollow/hollow-gpt-6.2-sol`). Why: magpie auto-groups a model id
+  that two or more providers serve and rotates between them, so the
+  old colliding ids could hijack a model you had pinned. The prefix
+  prevents the collision.
 - To avoid surprises: **pin the model** for your agent (e.g.
-  `hollow/gpt-6.2-sol`), turn off auto-switching/failover in magpie's
+  `hollow/hollow-gpt-6.2-sol`), turn off auto-switching/failover in magpie's
   routing settings, or exclude Hollow from the auto-routing pool.
   With a single key there is no account rotation either.
 - The allowance is not unlimited: a daily free allowance (resetting
