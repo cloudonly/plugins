@@ -1,10 +1,10 @@
 # 大模型插件提供商 for Magpie / OpenCode
 
-**大模型插件提供商**：一个 Magpie / OpenCode 插件包接入多个 AI 厂商账号。当前内置 **28 个 provider**：蚂蚁数科 DTMaaS、腾讯云 TokenHub、智谱开放平台、智谱清言网页版、阿里云百炼、MegaSeek、Sybil、千问办公 QwenWork（国内版/国际版）、商汤 SenseNova、FreeCode、超算互联网 SCNet、WPS 灵犀、Trae（CN / Global，即 trace）、OpenCode Zen Free、七牛云、MiniMax Code（国内版/国际版）、书生·端砚、商汤小浣熊、AutoClaw（国际版/国内版）、WorkBuddy（国内版/国际版）、DevEco Code、PhanthyCode 一体化 与 华为云 CodeArts，并为后续新增厂商预留了统一的目录结构与共享基础设施。
+**大模型插件提供商**：一个 Magpie / OpenCode 插件包接入多个 AI 厂商账号。当前内置 **29 个 provider**：蚂蚁数科 DTMaaS、腾讯云 TokenHub、智谱开放平台、智谱清言网页版、阿里云百炼、MegaSeek、Sybil、千问办公 QwenWork（国内版/国际版）、商汤 SenseNova、FreeCode、超算互联网 SCNet、WPS 灵犀、Trae（CN / Global，即 trace）、OpenCode Zen Free、七牛云、MiniMax Code（国内版/国际版）、书生·端砚、商汤小浣熊、AutoClaw（国际版/国内版）、WorkBuddy（国内版/国际版）、DevEco Code、PhanthyCode 一体化、华为云 CodeArts 与 BosAgent，并为后续新增厂商预留了统一的目录结构与共享基础设施。
 
 其中十个 provider 支持**拉起系统浏览器登录并自动捕获 Cookie**：`dtmaas`、`tokenhub`、`zhipu-qingyan`、`scnet`、`wps-lingxi` 可用浏览器登录一步完成（`tokenhub` 走 OAuth + Cookie）；`zhipuai`、`bailian`、`sybil`、`sensenova` 因官方不提供可回读的完整 API Key，浏览器登录会同时要求填写已有 API Key，Cookie 自动捕获并保存到账号 metadata；`trae-cn` / `trae-global` 走官方授权页 + 本地回环回调。`megaseek` 为 API Key 直连（无浏览器登录）；`qwenwork`、`qwenwork-intl` 与 `freecode` 采用 Device Flow 浏览器授权，可同时在线。
 
-- 插件显示名：**大模型插件提供商**；npm 包名：`opencode-llm-providers`（当前版本 `0.10.1`，npm latest 为 `0.10.1`；历史包名 `opencode-dtmaas-auth` 仅保留 `0.1.1`，不再更新。provider id、`plugin-auth.json` 账号数据与模型前缀保持兼容）
+- 插件显示名：**大模型插件提供商**；npm 包名：`opencode-llm-providers`（当前版本 `0.10.3`（待发布），npm latest 为 `0.10.2`；历史包名 `opencode-dtmaas-auth` 仅保留 `0.1.1`，不再更新。provider id、`plugin-auth.json` 账号数据与模型前缀保持兼容）
 - **0.10.0 起解决 Trae（trace）禁止非客户端登录的问题**：Trae CN 主对话改走官方 3.4.44 使用的加密通道 `POST /api/agent/v5/generate`（AES-256-GCM 密封体 + harness 请求头），`4011 access_rejected [U002]` 不再等于账号不可用；详见 [docs/vendors/trae.md](./docs/vendors/trae.md)
 - 入口：`opencode.mjs` 只导出插件函数（Magpie / OpenCode 1.x），`opencode2.mjs` 为 OpenCode 2.x 桥接
 - 零第三方运行时依赖（Node.js ≥ 20；浏览器登录需要运行时自带 `WebSocket`，即 Node.js ≥ 22 或 Bun）
@@ -51,6 +51,7 @@
 | `deveco` | 华为 DevEco Code | 粘贴 JWT；华为账号浏览器回环登录（10101/34567-34570） | Credits 或 Hourly/Weekly/Monthly 额度；账号暂停保护 | `https://cn.devecostudio.huawei.com/sse/codeGenie/maas/v2` | [docs/vendors/deveco.md](./docs/vendors/deveco.md) |
 | `phanthycode` | PhanthyCode 一体化 | 浏览器 OAuth（PKCE）；粘贴令牌/.credentials.json | `/api/oauth/usage/summary` 积分与临期积分；每日登录签到 | `https://code.phanthy.com/v1/messages`（Anthropic Messages） | [docs/vendors/phanthycode.md](./docs/vendors/phanthycode.md) |
 | `codearts` | 华为云 CodeArts（码道） | 华为云 OAuth（PKCE + DPoP）；粘贴临时凭据 JSON | 积分概览；每日免费额度领取（benefit/claim） | `https://snap-access.cn-north-4.myhuaweicloud.com/api/v2`（SDK-HMAC-SHA256 签名） | [docs/vendors/codearts.md](./docs/vendors/codearts.md) |
+| `bosagent` | BosAgent（本地 AI 智能体官方通道） | 导入本机桌面端凭据（`meta.db`）；粘贴凭据 JSON（userId + deviceId + privateKey） | Credits 积分余额（`/user/growth/overview`）+ 5 小时 / 7 天 Token 窗口；每日签到（UTC 00:00 重置） | `https://bos-agent-api.bosagent.cn`（BOS-AUTH-V2：P-256 ECDSA，raw r‖s base64url） | [docs/vendors/bosagent.md](./docs/vendors/bosagent.md) |
 
 ## 安装与加载
 
@@ -76,12 +77,12 @@ magpie plugin add D:\Agent\插件\packages\opencode-llm-providers
 magpie plugin list --json
 ```
 
-加载后 `magpie plugin list --json` 的 `provides` 会同时列出全部 28 个 provider（`bailian`、`codearts`、`deveco`、`dtmaas`、`freecode`、`inkstone`、`megaseek`、`autoclaw`、`autoclaw-cn`、`minimax-code`、`minimax-code-global`、`opencode-zen-free`、`phanthycode`、`qiniu`、`qwenwork`、`qwenwork-intl`、`raccoon`、`scnet`、`sensenova`、`sybil`、`tokenhub`、`trae-cn`、`trae-global`、`workbuddy`、`workbuddy-ai`、`wps-lingxi`、`zhipuai`、`zhipu-qingyan`）：
+加载后 `magpie plugin list --json` 的 `provides` 会同时列出全部 29 个 provider（`autoclaw`、`autoclaw-cn`、`bailian`、`bosagent`、`codearts`、`deveco`、`dtmaas`、`freecode`、`inkstone`、`megaseek`、`minimax-code`、`minimax-code-global`、`opencode-zen-free`、`phanthycode`、`qiniu`、`qwenwork`、`qwenwork-intl`、`raccoon`、`scnet`、`sensenova`、`sybil`、`tokenhub`、`trae-cn`、`trae-global`、`workbuddy`、`workbuddy-ai`、`wps-lingxi`、`zhipuai`、`zhipu-qingyan`）：
 
 ```json
 {
   "spec": "D:\\Agent\\插件\\packages\\opencode-llm-providers",
-  "provides": ["bailian", "codearts", "deveco", "dtmaas", "freecode", "inkstone", "megaseek", "minimax-code", "minimax-code-global", "opencode-zen-free", "autoclaw", "autoclaw-cn", "phanthycode", "qiniu", "qwenwork", "qwenwork-intl", "raccoon", "scnet", "sensenova", "sybil", "tokenhub", "trae-cn", "trae-global", "workbuddy", "workbuddy-ai", "wps-lingxi", "zhipuai", "zhipu-qingyan"]
+  "provides": ["autoclaw", "autoclaw-cn", "bailian", "bosagent", "codearts", "deveco", "dtmaas", "freecode", "inkstone", "megaseek", "minimax-code", "minimax-code-global", "opencode-zen-free", "phanthycode", "qiniu", "qwenwork", "qwenwork-intl", "raccoon", "scnet", "sensenova", "sybil", "tokenhub", "trae-cn", "trae-global", "workbuddy", "workbuddy-ai", "wps-lingxi", "zhipuai", "zhipu-qingyan"]
 }
 ```
 
@@ -262,7 +263,7 @@ magpie provider test qwenwork flash
 | `phanthycode` | 浏览器 OAuth（PKCE）或粘贴令牌；积分/临期积分；每日登录签到；phanthy-codeo 0.2.23 persona 头、封禁与 `request_not_authorized` 分类 | [phanthycode.md](./docs/vendors/phanthycode.md) |
 | `codearts` | 华为云 OAuth（PKCE + DPoP）或粘贴临时凭据；积分概览；每日免费额度领取；SDK-HMAC-SHA256 签名 + CodeArts Agent UA/会话头 | [codearts.md](./docs/vendors/codearts.md) |
 
-> **anti-ban 说明（deveco / phanthycode）**：`deveco` 严格模拟官方 DevEco Code 0.3.1 请求头、`deveco/0.3.1-stable` UA、30 字符 `ses_`/`msg_` 会话/任务 ID、no-stream 路径区别、推理参数与 `exitSessionQueue`，并识别账号暂停（403）后按恢复时间停止请求；`phanthycode` 采用官方 `phanthy-codeo/0.2.23` persona（`x-phanthy-product/client/client-source/session/request/cli-device` 12 字段设备头），对 `disabled_account`/`account_frozen` 与 `request_not_authorized` 分别给出 403 语义；`trae` 用 15/64 或 19/32 设备形态与 4011→429 语义，`opencode-zen-free`/`raccoon`/`autoclaw`/`workbuddy`/`codearts` 也分别模拟各自官方客户端头。
+> **anti-ban 说明（deveco / phanthycode）**：`deveco` 严格模拟官方 DevEco Code 0.3.1 请求头、`deveco/0.3.1-stable` UA、30 字符 `ses_`/`msg_` 会话/任务 ID、no-stream 路径区别、推理参数与 `exitSessionQueue`，并识别账号暂停（403）后按恢复时间停止请求；`phanthycode` 采用官方 `phanthy-codeo/0.2.23` persona（`x-phanthy-product/client/client-source/session/request/cli-device` 12 字段设备头），对 `disabled_account`/`account_frozen` 与 `request_not_authorized` 分别给出 403 语义；`trae` 用 15/64 或 19/32 设备形态与 4011→429 语义，`opencode-zen-free`/`raccoon`/`autoclaw`/`workbuddy`/`codearts`/`bosagent` 也分别模拟各自官方客户端头（`bosagent` 走 BOS-AUTH-V2 签名信封，签名值待原生 SDK 复现）。
 
 ## 浏览器登录与 Cookie 捕获（支持浏览器登录的 provider）
 
@@ -327,7 +328,8 @@ packages/opencode-llm-providers/                       # 大模型插件提供�
 │       ├── workbuddy.md               # WorkBuddy 文档
 │       ├── deveco.md                  # DevEco Code 文档
 │       ├── phanthycode.md             # PhanthyCode 一体化文档
-│       └── codearts.md                # 华为云 CodeArts 文档
+│       ├── codearts.md                # 华为云 CodeArts 文档
+│       └── bosagent.md                # BosAgent 文档
 ├── src/
 │   ├── shared/
 │   │   ├── util.mjs                   # isObject/toNumber/sanitizeMessage/jsonError/readJsonSafe 等
@@ -360,7 +362,8 @@ packages/opencode-llm-providers/                       # 大模型插件提供�
 │       ├── workbuddy/                 # WorkBuddy 双站点
 │       ├── deveco/                    # DevEco Code
 │       ├── phanthycode/               # PhanthyCode 一体化
-│       └── codearts/                  # 华为云 CodeArts
+│       ├── codearts/                  # 华为云 CodeArts
+│       └── bosagent/                  # BosAgent
 └── src/shared/icons.mjs               # 新批次平台图标表
 └── test/
     ├── dtmaas/                        # DTMaaS 原有 90 项测试（含 1 项真实浏览器测试，按环境变量跳过）
@@ -385,7 +388,8 @@ packages/opencode-llm-providers/                       # 大模型插件提供�
     ├── workbuddy/                     # WorkBuddy 6 项测试
     ├── deveco/                        # DevEco 7 项测试
     ├── phanthycode/                   # PhanthyCode 6 项测试
-    └── codearts/                      # CodeArts 6 项测试
+    ├── codearts/                      # CodeArts 6 项测试
+└── bosagent/                      # BosAgent 14 项测试
 ```
 
 ## 新增一个厂商（例如后续的火山方舟等）
@@ -442,7 +446,7 @@ return {
 
 ```powershell
 cd D:\Agent\插件\packages\opencode-llm-providers
-npm test                 # 569 项：568 通过、1 项真实浏览器测试按 DTMAAS_BROWSER_TEST=1 运行
+npm test                 # 593 项：592 通过、1 项真实浏览器测试按 DTMAAS_BROWSER_TEST=1 运行
 npm run test:dtmaas      # 仅 DTMaaS（90 项）
 npm run test:tokenhub    # 仅 TokenHub（76 项）
 npm run test:zhipu       # 仅智谱套件（88 项）
@@ -465,6 +469,7 @@ npm run test:workbuddy   # 仅 WorkBuddy（6 项）
 npm run test:deveco      # 仅 DevEco Code（7 项）
 npm run test:phanthycode # 仅 PhanthyCode（6 项）
 npm run test:codearts    # 仅 华为云 CodeArts（6 项）
+npm run test:bosagent    # 仅 BosAgent（14 项）
 npm run check            # 语法检查 + 全量测试
 ```
 

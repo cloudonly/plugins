@@ -58,6 +58,10 @@ magpie provider on marvis
 - `deepseek-v4-flash-volcengine` — 纯文本，不支持图片
 - `hy4`
 - `hy4-flash`
+- `deepseek-v3.2` — 能力未实测，保守只声明纯文本
+- `deepseek-v4-pro-official` — 能力沿用 0.5.0 模型表声明
+- `deepseek-v4-pro-external` — 能力沿用 0.5.0 模型表声明
+- `grounder-model` — 能力未实测，保守只声明纯文本
 - `hunyuan-turbos-vision` — 显示名 `HY-Vision-2.0-instruct`，仅视觉
 - `venus-vision-llm` — 显示名 `qwen3-vision`，视觉 + 工具
 - `marvis-image` — 文生图，在「生图模型」里使用，不走对话
@@ -74,6 +78,8 @@ magpie provider on marvis
 - 原生支持图片的槽位：`deepseek-v4.1-flash-official`、`deepseek-v4.1-flash-external`、`deepseek-v4.1-flash-router`、`deepseek-v4-flash-official`、`hy4`、`hy4-flash`、`hunyuan-turbos-vision`、`venus-vision-llm`
 - 不支持图片：`deepseek-v4-flash-volcengine`；`main-auto` 的动态落点不保证原生识图
 - 插件只做图片输入格式归一，不自动调用其他视觉模型做桥接
+- `deepseek-v3.2` 能力未实测，保守只声明纯文本
+- `grounder-model` 能力未实测，保守只声明纯文本
 
 ## 被上游拒绝时申请新的机器凭证
 
@@ -168,7 +174,8 @@ node src/marvis/qimei-fullfake.mjs --list-presets  # 查看 32 个机器凭证�
 
 ## 开发文档
 
-模型指纹检测方法见 [docs/research/modelprint-fingerprint-method.md](./docs/research/modelprint-fingerprint-method.md)。
+模型指纹检测方法见 [docs/research/modelprint-fingerprint-method.md](./docs/research/modelprint-fingerprint-method.md)；
+全部 31 个对话槽位的指纹采集与「已启用」对照见 [docs/research/marvis-slot-fingerprints.md](./docs/research/marvis-slot-fingerprints.md)。
 
 ## 参考源
 
