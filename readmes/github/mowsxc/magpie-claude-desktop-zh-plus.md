@@ -26,15 +26,15 @@ Claude Desktop 中文汉化 magpie 插件。
 - 需要从副本入口启动（插件控制台提供启动按钮）。
 - 官方版本更新后，副本会标记为需要重建。
 
-## 平台路径与注入方式
+## 平台支持范围
 
 | 平台 | 官方安装资源 | 支持方式 |
 | --- | --- | --- |
-| Windows | Store/MSIX 与下载页 Setup.exe 的 Appx 包目录（`WindowsApps/Claude_<version>_<arch>__<publisher>`）；兼容旧版 `%LOCALAPPDATA%/AnthropicClaude/app-<version>` | 自动看守注入、中文副本 |
-| macOS | `/Applications/Claude.app` 或 `~/Applications/Claude.app`，资源在 `Contents/Resources` | 安装发现、译文准备；需以调试端口启动后使用 CDP attach |
-| Linux | 官方 Debian/Ubuntu 包 `/usr/lib/claude-desktop`，可执行文件 `claude-desktop` | 安装发现、译文准备；需以调试端口启动后使用 CDP attach |
+| Windows | Store/MSIX 与下载页 Setup.exe 的 Appx 包目录（`WindowsApps/Claude_<version>_<arch>__<publisher>`）；兼容旧版 `%LOCALAPPDATA%/AnthropicClaude/app-<version>` | 正式支持：自动看守注入、中文副本 |
+| macOS | 常见路径 `/Applications/Claude.app` 或 `~/Applications/Claude.app` | 实验性：路径发现和手动 CDP attach；未完成 macOS 实机端到端验证 |
+| Linux | 官方 Debian/Ubuntu 常见路径 `/usr/lib/claude-desktop` | 实验性：路径发现和手动 CDP attach；未完成 Linux 实机端到端验证 |
 
-macOS/Linux 尚未接入 Windows UI Automation/Rattle 自动看守和副本构建。手动 CDP attach 示例：macOS `open -a Claude --args --remote-debugging-port=9229`（先退出已有 Claude）；Linux `claude-desktop --remote-debugging-port=9229`，然后在插件控制台执行 `ui attach`。
+macOS/Linux 不支持自动看守、进程枚举或中文副本；表中路径仅是候选路径，路径发现 fixture 测试不等于目标系统验证。若自行试用 CDP attach，Claude 需先启用 `--remote-debugging-port=9229`，再在插件控制台执行 `ui attach`；该流程目前仍属实验性。
 
 ## magpie 侧栏
 

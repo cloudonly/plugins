@@ -5,7 +5,7 @@
 <h1 align="center">Dora SSR for Magpie</h1>
 
 <p align="center">
-  在多萝珍奇的同一段对话里切换模型，使用 Magpie 分配的技能和指令。<br>
+  在 Dora 引擎中切换模型和路由组，使用 Magpie 分配的技能与指令，分析游戏截图。<br>
   <sub>Magpie models, skills and instructions for Dora SSR.</sub>
 </p>
 
@@ -20,7 +20,12 @@
 
 在同一台电脑安装 [Dora SSR 桌面版](https://github.com/IppClub/Dora-SSR/releases) 和 [Magpie](https://usemagpie.ai/)（最低 `0.1.8055`），配好聊天模型。推荐支持工具调用的模型。
 
-打开[插件详情](https://usemagpie.ai/p/github/Ratel-pwn/magpie-dora-ssr)，在 Magpie 中选择 **安装**。在 **插件 → 发现** 搜索 `Dora` 时，请认准作者 **Ratel-pwn** 和插件名 **Dora SSR**。如果暂时搜不到，也可以直接运行以下命令。
+打开[插件详情](https://usemagpie.ai/p/github/Ratel-pwn/magpie-dora-ssr)，在 Magpie 中选择 **安装**。也可以在 **插件 → 发现** 搜索 `Dora`。
+
+- GitHub 来源显示 **Dora SSR**，作者是 [Ratel-pwn](https://github.com/Ratel-pwn/magpie-dora-ssr)。
+- npm 来源可能显示包名 [magpie-dora-ssr](https://www.npmjs.com/package/magpie-dora-ssr)，发布者是 **swishxnyx**。
+
+两种来源对应同一个插件，安装一次即可。搜不到时，可在终端运行以下命令。
 
 ```sh
 magpie plugin add "github:Ratel-pwn/magpie-dora-ssr"

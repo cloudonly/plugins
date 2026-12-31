@@ -45,7 +45,7 @@
 
 ## 腾讯 WorkBuddy 国内版新年限免模型接入速览<a id="workbuddy-cn-new-year-free-models-in-magpie" name="workbuddy-cn-new-year-free-models-in-magpie"></a>
 
-腾讯 WorkBuddy 国内版在下表所列时段对 **DeepSeek-V4.1-Flash**、**GLM-5.3-Flash** 和 **Hy4.1-Flash** 提供 0 积分推理。按[安装说明](#install)配置 macOS、Windows x64（实验性）、Linux、WSL2 或 Docker 后，`magpie-workbuddy-turing`（`v0.2.92-turing.6+`）附上官方 SDK 签发的 `X-Device-Token`，防止因缺少令牌而报 `401` / `12153` 掉登录（本地签发或从挂载文件读取，取不到时拦截请求并返回 `503 turing_token_unavailable`），默认将已知的 `-free` / `-paid` 计费别名改回请求的模型 ID（转发前发现换成其他模型则返回 `503 model_swapped`）。
+腾讯 WorkBuddy 国内版在下表所列时段对 **DeepSeek-V4.1-Flash**、**GLM-5.3-Flash** 和 **Hy4.1-Flash** 提供 0 积分推理。按[安装说明](#install)配置 macOS、Windows x64（实验性）、Linux、WSL2 或 Docker 后，`magpie-workbuddy-turing`（`v0.2.92-turing.6+`）附上官方 SDK 签发的 `X-Device-Token`，可减少因本地缺少设备令牌而产生的失败（本地签发或从挂载文件读取，取不到时拦截请求并返回 `503 turing_token_unavailable`）。这不能保证 WorkBuddy 服务端接受令牌、保持登录或不返回 `401` / `12153`。插件默认将已知的 `-free` / `-paid` 计费别名改回请求的模型 ID（转发前发现换成其他模型则返回 `503 model_swapped`）。
 
 目录费率和上游响应 ID 来自 2026 年 12 月 31 日的国内版 `/v3/config` 快照及聊天响应。当时 Hy4.1-Flash 已开始限免。
 
@@ -63,21 +63,52 @@
 
 ## 12 月 25 日腾讯图灵盾风控变动分析<a id="dec-25-tencent-turing-shield-analysis" name="dec-25-tencent-turing-shield-analysis"></a>
 
-从 **2026 年 12 月 25 日**开始，很多用 Magpie 反代国内版 WorkBuddy（`workbuddy`）的账号集中出现「签到还能过，但一发聊天请求就报 `401`，紧接着几个号一起报 `12153: refresh token revoked` 掉登录」。抓包和拆开官方 `5.13.2` 客户端对比后，实际变动如下：
+从 **2026 年 12 月 25 日**开始，公开社区出现了「签到还能过，但聊天请求报 `401`，随后出现 `12153: refresh token revoked`」的报告。本节记录本仓库的请求形态对照和公开复现，不证明 WorkBuddy 服务端的撤销原因，也不承诺避免掉线。
 
 1. **服务端新增腾讯图灵盾（Turing Shield）`X-Device-Token` 校验：**
-   国内版 `WorkBuddy`（`5.13.x`，接口已切到 `www.workbuddy.cn`）内置了原生模块 `native/turing-sdk/build/Release/turing_sdk.node`（内部模块名 `TuringShield`，`turing-sdk-variant.json` 标记为 `"domestic"`）。客户端在发聊天、查额度/签到、拉取 `/v3/config` 模型列表以及语音请求时，都会调用该模块生成一段 `v3:...` 开头的设备 token（约 1,130～1,220 字符，有效期约 5 分钟）放在 `X-Device-Token` 请求头里，同时不再携带旧的机器指纹头。官方 `@magpie-community/opencode-workbuddy-auth` 是纯 JS 插件，没带 `X-Device-Token`，而且多号共用同一个 `machineOf()` 生成的 `X-Machine-ID`，25 号网关收紧后就容易在对话时被拦下并连带清退会话。
+   国内版 `WorkBuddy`（`5.13.x`，接口已切到 `www.workbuddy.cn`）内置了原生模块 `native/turing-sdk/build/Release/turing_sdk.node`（内部模块名 `TuringShield`，`turing-sdk-variant.json` 标记为 `"domestic"`）。客户端在发聊天、查额度/签到、拉取 `/v3/config` 模型列表以及语音请求时，都会调用该模块生成一段 `v3:...` 开头的设备 token（约 1,130～1,220 字符，有效期约 5 分钟）放在 `X-Device-Token` 请求头里，同时不再携带旧的机器指纹头。官方 `@magpie-community/opencode-workbuddy-auth` 是纯 JS 插件，没带 `X-Device-Token`，而且多号共用同一个 `machineOf()` 生成的 `X-Machine-ID`。12 月 25 日后这类请求可能出现 `401`，会话是否被撤销由 WorkBuddy 服务端决定，不能从这段对照单独推出撤销原因。
 2. **macOS 与 Linux 的底层差异（为什么两边以前都跑不通）：**
    - **macOS：** 图灵盾底层走系统 `NSURLSession` / GCD 发请求，完成回调挂在主线程 `CFRunLoopGetMain()` 上；脱离 Electron 直接用 Node.js 或 Magpie 自带的 Bun（基于 `libuv` `kqueue`）调 `fetchDeviceToken()` 会因为没人推 `CFRunLoop` 而卡满 15 秒超时。本插件在 Mac 上用 `clang` 编译一小段 `CFRunLoopRunInMode` 代码，0.3～0.5 秒即可拿到 token。
    - **Linux（纯服务器 / Docker / WSL2）：** 腾讯官方客户端只编译了 `darwin` 与 `win32-x64` 两套图灵盾二进制（源码写死 `process.platform === 'darwin' || process.platform === 'win32'`），没有发过 Linux ELF 版 `.node`。本插件在 **WSL2** 下自动复用宿主机 Windows 的 `WorkBuddy` 与 `node.exe`；在 **纯无头 Linux `x86_64` 服务器**上则由安装脚本直接向腾讯官方更新接口拉取 `win32-x64` 安装包、校验 SHA-256 后只解出约 2 MB 的 `turing-sdk` 目录（随即删掉安装包），配合官方 Windows 版 `node.exe` 与无界面 `wine64` 在后台生成真实的 `v3:...` 设备 token（已在 Ubuntu 24.04 `x86_64` 实测跑通）。
-3. **光补设备头还不够——另外两个常见掉号原因：**
-   - **一次性 Refresh Token 被多处同时刷新：** WorkBuddy 的 refresh token 用一次就作废。如果同一个国内号同时登在 Magpie 和官方桌面端、DeepSeek Harness（DSH），或者同时开着共用 `plugin-auth.json` 的旧版签到插件（例如发 `WorkBuddy/5.9.3` 旧 UA 的 `WorkBuddy Plus`），两边一并发刷新就会触发 `12153` 整条登录作废。
-   - **同 IP 高频扫额度与单号请求过密：** 默认每 3 分钟把所有账号的 `/billing/meter` 扫一遍，加上单号不限速连续请求（超过 20 次/分钟），很容易触发限流；刚掉线就批量秒重登还可能从 `401` 升级成 `11140` 冻结积分。
+3. **设备令牌之外还要分别排查并发、限流和宿主问题：**
+   - **并发刷新是客户端竞争风险，不是已确认的官方撤销原因：** refresh token 通常按一次性使用处理。同一个账号若同时由 Magpie、官方桌面端、DeepSeek Harness（DSH）或旧版签到插件续期，可能出现竞争请求。遇到明确的 `12153` 撤销文本时，应停止该账号的重复刷新并重新授权，不能据此推断每次服务端撤销都由并发造成。
+   - **`429` / `11140` 与登录撤销要分开：** 高频额度读取、单号请求过密或冷却期批量重登可能先触发限流或账号限制。它们需要等待和降速，不能用反复重登来验证，也不能把 `429` 当作 `12153`。
+   - **网络、设备信息和宿主责任要分开记录：** 超时、TLS/代理错误、`ECONNRESET`、Docker/WSL2/Wine 进程问题不能直接证明账号被撤销；`turing_token_unavailable` 更接近本地 SDK、挂载文件、权限或宿主运行时未就绪。令牌长度和本地 `test:live` 成功也不能证明服务器会接受令牌。
 
-国内版网关在 12 月 25 日收紧校验后，从 OAuth 登录和续期就需要设备令牌。插件在首次聊天或查额度之前，就会在这几条认证请求中附加令牌。
+国内版网关在 OAuth 登录和续期等受保护请求中可能需要设备令牌。插件在本地无法获取令牌时默认停止对应请求，但 WorkBuddy 服务端仍决定令牌有效性和 OAuth 会话状态。
+
+上述公开报告、代码对照和本机记录不足以证明腾讯的撤销原因。跨平台、跨出口和跨部署的结果不一致时，应保留未验证状态。
+
+
+## 401/12153 处置与恢复核验<a id="401-12153-handling-and-recovery" name="401-12153-handling-and-recovery"></a>
+
+设备令牌缺失、登录态失效、请求限流和宿主网络问题可能表现相似。本插件只能报告本地可见状态，不能判断 WorkBuddy 服务端撤销原因，也不提供腾讯官方支持承诺。
+
+- **续期失败。** HTTP `429`、`5xx` 和网络错误按临时故障处理。其他续期错误中，单独出现 `invalid_grant` 就表示登录失效。`revoked`（如 `refresh token revoked`）需同时伴随错误码 `12153` 或 HTTP `401`。仅有 `12153` 不足以判定撤销。
+- **恢复登录。** 确认失效后，停止对该账号的重复刷新和轮换。关闭其他客户端，只在官方 WorkBuddy 客户端或官方登录页重新授权该账号，完成一次低频请求，再运行 `npm run test:live` 核验本地令牌读取状态。`test:live` 不能证明服务器会接受令牌。
+- **续期锁暂不可用。** 插件保留登录状态。同一账号仍有效的访问令牌可以继续使用。令牌已过期时，聊天请求会在本地返回 `503 renewal_pending`，请稍后重试。
+- **普通 `401`。** 没有明确撤销文本时，先按一次有界刷新和退避处理。不要仅凭 HTTP 状态码把账号标为已撤销，也不要把本地网络错误当成登录失效。
+- **`429` / `11140`。** 这是限流或账号限制的独立类别。停止加压和批量重登，等待冷却并降低请求频率。不要用反复登录验证这类错误。
+- **网络和宿主问题。** 超时、TLS/代理错误、`ECONNRESET`、Docker/WSL2/Wine 进程错误要检查出口、进程、挂载和权限。`turing_token_unavailable` 通常先检查 SDK、桥接目录和令牌文件是否在宿主环境中就绪。
+- **恢复失败时联系官方支持。** 官方单账号重新授权后，如果官方客户端或官方登录页仍持续返回明确撤销文本，通过 WorkBuddy 官方客户端或官网支持入口联系官方支持。不要发送访问令牌、刷新令牌、设备令牌、Cookie、手机号、邮箱、IP 或完整日志。
+
+可用下面的脱敏模板排查。只填类别和时间，不填凭据原文。
+
+```text
+时间（含时区）：
+WorkBuddy / 插件 / Magpie 版本：
+国内版或国际版：
+平台与部署：macOS / Windows / Linux / WSL2 / Docker
+账号范围：单账号；是否只有一个主动客户端：是 / 否
+事件时间线：官方登录完成 → 首个成功请求 → 首次错误
+错误类别：HTTP 状态、错误码和是否包含 invalid_grant/revoked
+网络与宿主：直连/代理/TUN；容器或 Wine/WSL2；SDK/挂载自检类别
+已做恢复：停止重复刷新、官方单账号重新授权、低频恢复请求
+结果：恢复 / 仍失败 / 需要联系官方支持
+```
 
 <details>
-<summary><strong>排查时顺手试过、确认走不通的 3 条路</strong></summary>
+<summary><strong>排查时记录的结果（不作通用结论）</strong></summary>
 
 - **免费个人号去网页后台建 `ck_` / `pt_` API Key：** `www.workbuddy.cn/profile/keys` 只对付费和企业套餐开放，免费个人号创建不了。
 - **开着官方桌面端登同一个号“保活”：** 实测不仅保不住，反而因为两边抢刷一次性 refresh token，两边一起掉得更快。
@@ -93,9 +124,9 @@
       <img src=".github/assets/showcase-magpie-ui.png" alt="Magpie 插件页面状态与 4 个国内号连续 19 小时实测" width="100%" />
     </td>
     <td width="42%">
-      <h3>多平台实测效果（macOS &amp; Ubuntu 24.04 x86_64）<a id="verified-on-macos-arm64--ubuntu-2404-x86_64" name="verified-on-macos-arm64--ubuntu-2404-x86_64"></a></h3>
+      <h3>多平台观察记录（macOS &amp; Ubuntu 24.04 x86_64）<a id="verified-on-macos-arm64--ubuntu-2404-x86_64" name="verified-on-macos-arm64--ubuntu-2404-x86_64"></a></h3>
       <p>仓库里不打包任何腾讯客户端二进制文件：macOS 将本机安装的国内版 SDK 复制到桥接目录；纯 Linux <code>x86_64</code> 在本机直接向腾讯官方接口拉取并校验 SHA-256，只保留 2 MB 的 SDK 文件。</p>
-      <p><strong>DSH 接 Magpie 连续跑 19 小时（4 个国内号）：</strong>累计跑完 <strong>10.18 亿（1.02B）Tokens</strong>（缓存命中率 98.5%），<strong>3,314 / 3,334 次 <code>HTTP 200</code></strong>，<strong>0 次</strong> <code>401</code> / <code>12153</code> 掉登录；4 个号的 500 基础积分跑完后自动续扣额外积分，凌晨自动签到（+100 分/号）也正常到账。</p>
+      <p><strong>历史观察记录：DSH 接 Magpie 连续跑 19 小时（4 个国内号）：</strong>累计跑完 <strong>10.18 亿（1.02B）Tokens</strong>（缓存命中率 98.5%），<strong>3,314 / 3,334 次 <code>HTTP 200</code></strong>，该轮记录中有 <strong>0 次</strong> <code>401</code> / <code>12153</code> 掉登录。该记录只描述当时的账号、平台和时间窗口，不代表未来或其他部署一定保持登录。</p>
     </td>
   </tr>
 </table>
