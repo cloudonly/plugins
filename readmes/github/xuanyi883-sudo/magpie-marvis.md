@@ -50,7 +50,7 @@ Windows 版用的是另一套 SDK（`beacon_napi.node` + `qimei.dll` + `beacon_s
 
 ### 官方客户端升级后
 
-appKey 和版本号可能会变。macOS 上重跑一次 `sh scripts/install-native.sh` 即可：它从官方安装包读三处并同步到 `native/`，不用改代码。`src/marvis/protocol.mjs` 和 `src/marvis/fingerprint.mjs` 优先读 `native/keys.json`，没有该文件才退回内置默认值。
+appKey 和版本号可能会变。仓库自带的两套官方 Beacon SDK 随插件一起更新，并带一份 `native/manifest.json` 哈希清单。插件运行时会静默检查清单：有更高版本且每个文件 sha256 都对得上，就自动下载并缓存到 `~/.cache/magpie/marvis-native/` 生效；离线、超时或校验不过一律安静退回自带库，不影响请求。也可用 `MARVIS_NATIVE_AUTO_UPDATE=0` 关闭自动更新。`src/marvis/protocol.mjs` 和 `src/marvis/fingerprint.mjs` 优先读 `native/keys.json`，没有该文件才退回内置默认值。
 
 Windows 版本对齐 2026-12-25 实测值：`Application 1.60.3800.108` / `MarvisAgent 1.60.3800.870` / `MarvisHost 1.60.3800.89`。**0.2.85 起插件运行时自动读本机客户端版本**：Windows 从 `MarvisHost.log` 读 Agent 版本，从安装目录（如 `C:\Program Files\Tencent\Marvis\Application\1.60.3800.108\`）读版本号最高的平台版本；安装根目录优先从 Windows 卸载项 `DisplayIcon` 反推，再扫常见路径与 `MARVIS_CLIENT_ROOT`。macOS 从 `Contents/Resources/build.json` 读。读不到才退回 `native/keys.json` 的默认值；环境变量 `MARVIS_CLIENT_VERSION` / `MARVIS_PLATFORM_VERSION` 优先级最高。
 
