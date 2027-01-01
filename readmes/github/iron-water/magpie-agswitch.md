@@ -28,13 +28,17 @@ The toolbar has a browser picker and five buttons:
   with the one that opens https links right now selected. Each entry carries a
   coloured tag saying which browser it is: **firefox purple**, **edge green**,
   **chrome yellow**, **brave red** (read off the ProgId, the name and the exe, so
-  a browser installed anywhere is still tagged). Pick another and it is
-  asked to take the job over. Windows has not let a program set this
-  association silently since Windows 8 (the choice sits in `UserChoice` behind a
-  signature only the shell can make — Chrome's, Edge's and Firefox's own "make
-  default" only reach Settings too), so the page says plainly whether the switch
-  happened or whether it opened Windows' **默认应用** page, where one click
-  finishes it.
+  a browser installed anywhere is still tagged). Pick another and it becomes
+  the https handler: the plugin writes the `UserChoice` key itself, with the
+  hash Windows requires. That hash is no secret signature — it is computed from
+  the scheme, the user's SID, the ProgId and the key's last-write minute (the
+  algorithm SetUserFTA / PS-SFTA reverse-engineered, and what Firefox's own
+  `-setDefaultBrowser` writes). Chrome, Edge and Brave's own "make default"
+  only reach Settings, which is why switching to them used to look impossible;
+  with the hash written by hand they switch like Firefox does. When the key
+  refuses the write (Windows 11's UCPD driver running, or a protected key) the
+  page says so and falls back: it asks the browser itself, then opens Windows'
+  **默认应用** page where one click finishes it.
 - **打码** — masks every account name on the page (`as•••t@gmail.com`), the
   current account included. The choice is remembered, so a screenshot taken
   afterwards is masked too. Click again to show the names again.
@@ -53,6 +57,14 @@ The toolbar has a browser picker and five buttons:
 Save unsaved work first. An app with a visible window is only asked to close;
 the plugin never force-closes one, and it stops with a message if a save dialog
 is in the way.
+
+A switch that says **Antigravity 没有退出（窗口还开着…）** while the app is in
+front usually means Antigravity is running as administrator: Properties →
+Compatibility → **Run this program as administrator** (the `RUNASADMIN` flag
+under `HKCU\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers`).
+A magpie running as the normal user cannot close or end an elevated app —
+Windows blocks the close message and the process kill. Clear that compatibility
+setting (or run magpie as administrator) and switching works again.
 
 ## Adding and managing accounts
 
@@ -303,6 +315,7 @@ No build step and no runtime dependencies.
 node test/selftest.mjs                                        # parsing, refusals, version gate
 node test/auto.mjs                                            # the quota watcher's guards
 node test/accounts.mjs                                        # add / sign in again / remove, fake agy
+node test/browsers.mjs                                        # the https UserChoice hash validates
 powershell -NoProfile -ExecutionPolicy Bypass -File test\consent.ps1   # app_storage rewrite
 powershell -NoProfile -ExecutionPolicy Bypass -File test\unified.ps1   # unified track and payload
 node test/smoke.mjs [email]                                   # live service, real agy probe
