@@ -137,7 +137,19 @@ OpenAI `messages` → 单个 `query`：
 
 - 只有一条用户消息时原样发送；
 - 多条消息时按 `【系统设定】` + `【历史对话】` + `【当前问题】` 拼成单个 `query` 以保留多轮上下文；
-- 过长时优先裁剪最老的历史，默认上限 24000 字符（`ZHS_MAX_PROMPT_CHARS` 可调）。
+- 过长时优先保留当前问题和最近历史、压缩系统提示，默认上限 8000 字符（`ZHS_MAX_PROMPT_CHARS` 可调；上游 Dify 对超长输入会返回 HTTP 400，不建议设置过大）。
+
+**面向 Agent 的适配**：Coding Agent（Qoder / Claude Code / Codex 等）会把系统提示词、记忆提醒、可用工具列表、既往对话全部塞进 `messages`，其中真正的用户提问可能只是最后一个内容块，还可能被重复发送。插件会：
+
+- 逐内容块剥离 `<system-reminder>` / `<environment_details>` 等内部提醒；
+- 去掉末尾「CRITICAL: Respond with TEXT ONLY …」这类给别的模型看的工具指令块；
+- 从 `User: … / Assistant: …` 转录里取最后一条用户发言作为当前问题；
+- 合并重复的同一段提问，只保留一份；
+- 把庞大的系统提示压成一句「直接作答、不要提及内部指令」的说明。
+
+这样 Agent 的内部指令不会变成课程 AI 的「问题」，回答才会切题。
+
+**回答清理**：课程 AI 的每条回答结尾都会多出一个单独的 `3`（与内容无关的固定噪音），插件会在流式与非流式输出里去掉它。
 
 上游请求为 `POST https://ai-course-assistant-api.zhihuishu.com/api/v4/ai-assistant/chatHome?userId=0`，请求体字段与智慧树网页版一致（`data_info`、`relation_id_list` 为双重序列化 JSON 字符串，`conversationId` 为随机 20 位字母数字）。SSE 响应按 `event:` 分事件读取：`TEXT` 增量拼接，`FULL_TEXT` 在已收到 `TEXT` 时跳过避免重复，`event: END` 提前结束；单次 60 秒超时，失败最多重试 3 次（登录/权限/参数类错误不重试）。
 
@@ -152,6 +164,7 @@ OpenAI `messages` → 单个 `query`：
 | 未知模型 / 课程不存在 | 404 | `model_not_found` |
 | 账号没有可用课程 | 400 | `no_course` |
 | 上游 60 秒超时（重试后仍失败） | 504 | `upstream_timeout` |
+| 上游拒绝请求（HTTP 400，如上下文过长） | 400 | `upstream_rejected` |
 | 上游空返回 / 非 SSE 报错 / 无法识别 | 502 | `empty_response` / `upstream_error` 等 |
 | 请求参数错误 | 400 | `invalid_request` |
 
@@ -165,7 +178,7 @@ OpenAI `messages` → 单个 `query`：
 | `ZHS_COURSE_ID` | 默认课程 ID 或名称关键字 |
 | `ZHS_COURSE_NAME` | 手动指定课程时的显示名 |
 | `ZHS_COURSE_REQUIRE_MAP=1` | 强制调用 `get-course-mapUid` |
-| `ZHS_MAX_PROMPT_CHARS` | 拼接后 `query` 的最大字符数（默认 24000） |
+| `ZHS_MAX_PROMPT_CHARS` | 拼接后 `query` 的最大字符数（默认 8000，建议不超过 12000） |
 
 ## 已知限制
 

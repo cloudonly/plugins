@@ -20,7 +20,13 @@ A [Magpie](https://github.com/yetone/magpie) plugin that manages local [Basalt L
 
 ## Installation
 
-### From GitHub (once published)
+### From npm
+
+```sh
+magpie plugin add npm:magpie-basalt
+```
+
+### From GitHub
 
 ```sh
 magpie plugin add github:BanShan-Alec/magpie-basalt
