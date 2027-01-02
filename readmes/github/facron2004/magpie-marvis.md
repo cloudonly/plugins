@@ -1,10 +1,10 @@
 # 腾讯 Marvis TENCENT · magpie 供应商插件
 
-**把腾讯 Marvis（应用宝 AI 助手）背后的 DeepSeek V4.1 Flash、DeepSeek V4 Flash、混元 Hy4 和 Qwen3 接进 [magpie](https://usemagpie.ai) / OpenCode —— 不用 API key，用 QQ 或微信登录。**
+**把腾讯 Marvis（应用宝 AI 助手）的 models 接进 [magpie](https://usemagpie.ai) / OpenCode —— 直接用可读模型名（如 `Deepseek V4.1 Flash 1214`、`Hy 4.1 Flash`），不用 API key，用 QQ 或微信登录。**
 
 ```
-3 个模型    2027-01-02 实测全量 41 个槽位只剩这 3 个：auto + qwen-memory-compression-int8 + observation-compress-model
-1M 上下文   按 1M 声明（仅 main-auto 实测过 19 万 tokens）
+多款模型    Deepseek V4.1 Flash Auto 自动路由 + DeepSeek / 混元 / 视觉系列
+1M 上下文   七条主力（两条视觉是 32k）
 1000 万/天  一个号的计费 token；缓存免费、输入输出五折 ≈ 实际 2000 万–5000 万
 免 API key  QQ / 微信授权即用，登录态存在 ~/.config/magpie/plugin-auth.json
 ```
@@ -14,29 +14,36 @@
 ## 功能
 
 - **免 key 登录** —— QQ / 微信 扫码授权，也能直接从本机 Marvis 客户端导入
-- **卡片写真实模型名** —— 显示的就是上游实际服务的模型，不用猜槽位名
+- **可读模型名** —— 模型列表直接用可读模型名（如 `Hy 4.1 Flash`、`Deepseek V4.1 Flash 1214`），不带 `marvis-` 前缀；上游槽位照旧按真实 id 路由
 - **思考三挡** —— `reasoning_effort` 支持 low / high / max，`reasoning_content` 原样透出
-- **工具调用 + 识图** —— 2027-01-01 20:10 起上游 `/v1/chat/completions` 对本地直连一律 4100406（官方客户端 agent.run 已迁云端长连接），插件改打同网关 `/v1/messages`：`system` / `tools` / 流式原样透传，`tools` 原生可用；除内部槽位外的后端已下线（500 `5104002`），插件自动依次换 `main-auto` → `qwen-memory-compression-int8` → `observation-compress-model` 重发（显式槽位 10 分钟内记住死槽，直接走活槽）。旧的 403 文本桥接仅在旧通道兜底里保留
-- **system 提示词可用** —— `/v1/messages` 接受自定义 system 与 `developer` 角色（出网前归一为 system），不再需要官方 Marvis 模板前缀
+- **工具调用 + 识图** —— 2027-01-02 起上游 `/v1/chat/completions` 按请求形状校验：`system` 只放行字面量 `Hello`（或完整官方模板），任何非空 `tools` 字段一律 403 `4100406`。插件出网前统一走文本桥接：`system` 固定 `Hello`，你的 system 文本与完整工具目录折进首条 user 消息，历史 `tool_calls` / `tool` 结果摊平成文本；响应里的 `<tool_call>` 还原成标准 `tool_calls`——兼容约定 JSON、`<tool_call name="…">` 命名标签、`<parameter>`、DSML 变体、未闭合块与只有开标签的残片，调用不丢、标记不漏进正文。满足形状后各真实模型槽位都恢复 200，流式逐片透传
+- **偶发回复自动重问** —— 上游只回 reasoning 就 stop（空回复）或过早以 `length` 截断时，桥接层用同一请求自动重问（保留已下发 reasoning、只发一次 finish），不用手动重试；重问失败仍按原样透出
+- **system 提示词可用** —— 调用方的 system / developer 文本会原样保留并折进首条 user 消息（上游只认 `system="Hello"`），不再需要官方 Marvis 模板前缀
 - **额度条准确** —— 读 `/v3/marvis_get_wallet` 的四个字段，空号就显示空
-- **多账号** —— 每个账号独立额度与冷却，额度耗尽按路由策略切号
+- **多账号** —— 每个账号独立额度，额度耗尽按路由策略切号；同一客户端设备只保留一个有效登录态（见下方登录说明）
 - **可换上游** —— `MARVIS_UPSTREAM_BASE_URL` 可指向本机网关或中转
 
 ## 模型
 
-**2027-01-02 逐槽位实测（`/v1/messages`，41 个候选）只剩这 3 个槽位返回 200**，模型表已按此清理：
+**Marvis 系列模型** —— 显示名直接用可读模型名；登录后跟随平台目录上下架。
 
-| 模型 | 槽位 | 上下文 | 推理 | 工具 | 识图 | 实测备注 |
-|---|---|---|---|---|---|---|
-| `auto` | `main-auto` | 1M | ✓ | ✓ | ✓ | 多数 prompt 落 L2 `qwen-finetune-Dpo-router-1112`；少数（`ls看下` / `debug this stack trace` / 图片）落已下线的 L1 `deepseek-v4.1-flash-router`（500 `5104002`），插件自动换 `qwen-memory-compression-int8` 重发 |
-| `qwen-memory-compression-int8` | 同名 | 1M | ✗ | ✓ | ✓ | 最稳：纯文本回复、工具调用 3/3、识图可用、无 `reasoning_content` |
-| `observation-compress-model` | 同名 | 1M | ✓ | ✓ | ✓ | 带 `reasoning_content`、识图可用；工具调用偶发只回文本（不调工具） |
+| 显示名 | 定位 | 上下文 | 工具 | 识图 |
+|---|---|---|---|---|
+| `Deepseek V4.1 Flash Auto` | 自动路由（推荐） | 1M | ✓ | ✓ |
+| `Deepseek V4.1 Flash 1214` | 专业均衡 | 1M | ✓ | ✓ |
+| `Deepseek V4.1 Flash 1017` | 轻快 | 1M | ✓ | ✓ |
+| `Deepseek V4.1 Flash H20` | 旗舰深度 | 1M | ✓ | ✓ |
+| `Deepseek V4 Flash` | 基础轻量 | 1M | ✓ | ✓ |
+| `Hy 4` | 旗舰通用 | 1M | ✓ | ✓ |
+| `Hy 4.1 Flash` | 极速 | 1M | ✓ | ✓ |
+| `Hunyuan Vision 2.0` | 视觉 | 32k | ✗ | ✓ |
+| `Qwen3 Vision` | 视觉轻量 | 32k | ✓ | ✓ |
 
-要知道的：
+三条要知道的：
 
-- **其余 38 个槽位已不可用** —— 要么 400 `4130001`（无效模型id：claude / gpt / glm / kimi / 旧显示名），要么 500 `5104002`（后端已下线：DeepSeek 全系、混元 Hy4 / hy4-flash、HY-Vision、qwen3-vision、hy3、deepseek-v3.2、grounder 等）
-- **旧模型名字仍可用** —— 旧槽位名 / 旧显示名 / 旧数字下标统一归一到 `auto`（`MODEL_ALIASES` 锁死旧 15 条顺序，旧路由不会错位）；`claude-*` / `gpt-5.4` / `kimi` 等 denylist 仍本地 404
-- **卡片上的旧条目会被清掉** —— 插件升级后模型列表只剩这 3 条；客户端（Codex / DSH / Pi）里还挂着旧名字的重新选一次模型即可
+- **`Deepseek V4.1 Flash Auto` 是服务端自动路由** —— 按任务难度自动选择模型；要固定档位就选具体的模型条目
+- **显示名不是上游 id** —— 发出去的 `model` 仍是上游槽位名；旧显示名（含 0.3.15/0.3.16 的 `marvis-*` 与 0.3.14 的 `marvis-auto` / `marvis-ultra` 等纯代号）升级后仍会自动归一成对应槽位，老路由不受影响；另有 `Deepseek V4.1 Flash 261017`（稳定备用）、`Deepseek V4 Flash 260731` / `Hy 3`（兼容旧槽位）等条目
+- **优先选固定档位** —— 想要稳定输出就选 `Deepseek V4.1 Flash H20` / `Deepseek V4.1 Flash 1214` / `Hy 4` 等显式条目，不依赖自动路由的账号快照
 
 > 全量目录以 `magpie plugin list` 为准；模型随平台上下架，这里只列当前实测在的。
 
@@ -55,6 +62,12 @@
 | QQ / 微信登录（粘贴回调地址） | magpie 跑在没有浏览器、没有显示的机器上（NAS、容器、WSL） |
 
 登录态存在 `~/.config/magpie/plugin-auth.json`，多账号就是同一个文件里的多个条目。
+
+**设备要求（2027-01-02 实测）**：模型网关只接受**官方 Marvis 客户端真机设备**的身份（guid 与客户端 qimei36 成对）；插件虚拟设备即使在线注册了 qimei36 配对也会被 4100404 拒绝。因此：
+
+- 本机装了并登录过官方 Marvis 客户端时，QQ / 微信 / 手动粘贴登录会自动改用**客户端真机设备**（与「从本机 Marvis 导入」同一套身份）；同一设备只保留一个有效登录态，用插件登录**另一个账号**会顶掉旧号 / 客户端自己的登录，多账号请分设备。
+- 没有官方客户端时，登录会用虚拟设备，并在保存前注册配对 + 做一次真实最小请求校验；校验不过会直接报错、不保存这个注定 4100404 的账号，而不是存一个之后每次请求都失败的号。
+- 以前存过虚拟设备账号（guid 不是官方客户端设备）的，升级后第一次请求若仍遇 4100404，会在宿主里被标为登录失效；请删除该账号后重新登录，或改用「从本机 Marvis 导入」。
 
 ### 命令行
 
@@ -75,15 +88,15 @@ magpie plugin list
 
 **在 Marvis 客户端里也登录同一个号，会互相踢吗？** 会。`refresh` 会成对轮换 token，旧的立刻失效；同一账号只留一边。
 
-**报 `403 4100404` 风控？** 设备指纹没过：放一个 36 位 hex 的 `qimei36` 到 `native/qimei36.txt` 或环境变量 `MARVIS_QIMEI36`；多账号建议 `MARVIS_QIMEI36_MODE=openid`，每个号一套独立虚拟设备。不想联网申请就设 `MARVIS_QIMEI36_ONLINE=0`。
+**报 `403 4100404` 风控？** 设备身份没过：2027-01-02 起只有官方客户端真机设备（svid + 客户端 qimei36 成对）被接受。请优先用官方 Marvis 客户端登录后「从本机 Marvis 导入」，或直接点 QQ / 微信登录（检测到本机客户端时会自动用客户端设备，不再造虚拟设备死号）。需要手动指定指纹时可放 36 位 hex 的 qimei36 到 `native/qimei36.txt` 或环境变量 `MARVIS_QIMEI36`；不想联网申请配对可设 `MARVIS_QIMEI36_ONLINE=0`（虚拟设备登录时会被明确拒绝并给出提示）。
 
-**想走本机网关或中转？** 设 `MARVIS_UPSTREAM_BASE_URL`（要含版本路径，如 `http://127.0.0.1:18080/v1`），可选 `MARVIS_UPSTREAM_API_KEY` / `MARVIS_UPSTREAM_MODEL` / `MARVIS_UPSTREAM_ACCOUNT_HEADER` / `MARVIS_UPSTREAM_ACCOUNT_FIELD`。这条路径不发 Marvis 专用头，也不出 uskey。
+**想走本机网关或中转？** 设 `MARVIS_UPSTREAM_BASE_URL`（要含版本路径，如 `http://127.0.0.1:18080/v1`），可选 `MARVIS_UPSTREAM_API_KEY` / `MARVIS_UPSTREAM_MODEL` / `MARVIS_UPSTREAM_ACCOUNT_HEADER` / `MARVIS_UPSTREAM_ACCOUNT_FIELD`。这条路径按 OpenAI 兼容惯例原样转发（保留原生 system / tools，不做 Hello 文本桥接），不发 Marvis 专用头，也不出 uskey。
 
-**旧配置里的模型会不会断？** 不会。旧显示名与旧数字下标 `0`…`7` 都归一成当前槽位；实测 400 的旧槽位（`kimi-k2.5`、`claude-*`、`gpt-5.4` 等）在**本地**直接 404，不出网、不拖累账号。
+**旧配置里的模型会不会断？** 不会。旧显示名（含 `marvis-*`）与旧数字下标 `0`…`14` 都归一成当前槽位；实测 400 的旧槽位（`kimi-k2.5`、`claude-*`、`gpt-5.4` 等）在**本地**直接 404，不出网、不拖累账号。
 
 **微信登录用的是谁的 appid？** 官方客户端自带的公开值，已内置。要换设 `MARVIS_WX_APP_ID`。
 
-**为什么旧模型名（如 `DeepSeek V4.1 Flash 1017`、`hy4`）还能用？** 2027-01-02 实测它们对应的槽位后端已下线（500 `5104002`）或无效（400 `4130001`），名字统一归一到现存的 `auto`（内部再自动兜底到 `qwen-memory-compression-int8` / `observation-compress-model`）；实际模型已不是名字对应的那个，质量、上下文与配额上限未知。
+**为什么上游一直 403 / 4100406？** 2027-01-02 起 `/v1/chat/completions` 只接受 `system` 为字面量 `Hello`（或完整官方模板）且不能带非空 `tools` 字段；插件已自动改成 Hello 文本桥接，无需手动处理。若仍失败，多半是上游规则又变了，带上 system 首行与工具数量到 QQ 群 451129479 反馈。
 
 ## 参考源
 
