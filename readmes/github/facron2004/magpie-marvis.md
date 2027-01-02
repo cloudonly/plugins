@@ -3,8 +3,8 @@
 **把腾讯 Marvis（应用宝 AI 助手）背后的 DeepSeek V4.1 Flash、DeepSeek V4 Flash、混元 Hy4 和 Qwen3 接进 [magpie](https://usemagpie.ai) / OpenCode —— 不用 API key，用 QQ 或微信登录。**
 
 ```
-9 个模型    auto 自动路由 + DeepSeek ×4 + 混元 Hy4 ×2 + 视觉 ×2
-1M 上下文   七条主力（两条视觉是 32k）
+3 个模型    2027-01-02 实测全量 41 个槽位只剩这 3 个：auto + qwen-memory-compression-int8 + observation-compress-model
+1M 上下文   按 1M 声明（仅 main-auto 实测过 19 万 tokens）
 1000 万/天  一个号的计费 token；缓存免费、输入输出五折 ≈ 实际 2000 万–5000 万
 免 API key  QQ / 微信授权即用，登录态存在 ~/.config/magpie/plugin-auth.json
 ```
@@ -16,33 +16,27 @@
 - **免 key 登录** —— QQ / 微信 扫码授权，也能直接从本机 Marvis 客户端导入
 - **卡片写真实模型名** —— 显示的就是上游实际服务的模型，不用猜槽位名
 - **思考三挡** —— `reasoning_effort` 支持 low / high / max，`reasoning_content` 原样透出
-- **工具调用 + 识图** —— 2027-01-01 起上游拒收任何非空 `tools` 字段，插件自动改走文本桥接：工具定义和协议放进稳定的 system 前缀（随官方模板一起命中前缀缓存），把 `<tool_call>`、`<tool_call name=…>`、`<parameter>`、DSML 等各种变体还原成标准 `tool_calls`，残缺标记从正文剥离；流式请求逐片转发 `reasoning_content`，不再整条读完才重发（首字延迟与 TPS 准确）。除 HY-Vision 外都能调工具
-- **system 提示词可用** —— 2027-01-01 起上游要求请求必须带官方 Marvis system 模板前缀；插件自动补前缀，你的 system 文本保留在后面
+- **工具调用 + 识图** —— 2027-01-01 20:10 起上游 `/v1/chat/completions` 对本地直连一律 4100406（官方客户端 agent.run 已迁云端长连接），插件改打同网关 `/v1/messages`：`system` / `tools` / 流式原样透传，`tools` 原生可用；除内部槽位外的后端已下线（500 `5104002`），插件自动依次换 `main-auto` → `qwen-memory-compression-int8` → `observation-compress-model` 重发（显式槽位 10 分钟内记住死槽，直接走活槽）。旧的 403 文本桥接仅在旧通道兜底里保留
+- **system 提示词可用** —— `/v1/messages` 接受自定义 system 与 `developer` 角色（出网前归一为 system），不再需要官方 Marvis 模板前缀
 - **额度条准确** —— 读 `/v3/marvis_get_wallet` 的四个字段，空号就显示空
 - **多账号** —— 每个账号独立额度与冷却，额度耗尽按路由策略切号
 - **可换上游** —— `MARVIS_UPSTREAM_BASE_URL` 可指向本机网关或中转
 
 ## 模型
 
-**DeepSeek / 混元 / 通义千问** —— Marvis 网关上就这几家；登录后跟随平台目录上下架。
+**2027-01-02 逐槽位实测（`/v1/messages`，41 个候选）只剩这 3 个槽位返回 200**，模型表已按此清理：
 
-| 发行商 | 代表模型 | 上下文 | 工具 | 识图 |
-|---|---|---|---|---|
-| 腾讯路由 | `auto` | 1M | ✓ | ✓ |
-| DeepSeek | `DeepSeek V4.1 Flash 1214` | 1M | ✓ | ✓ |
-| DeepSeek | `DeepSeek V4.1 Flash 1017` | 1M | ✓ | ✓ |
-| DeepSeek | `DeepSeek V4.1 Flash H20` | 1M | ✓ | ✓ |
-| DeepSeek | `DeepSeek V4 Flash` | 1M | ✓ | ✓ |
-| 混元 | `hy4` | 1M | ✓ | ✓ |
-| 混元 | `hy4-flash` | 1M | ✓ | ✓ |
-| 混元 | `HY-Vision-2.0-instruct` | 32k | ✗ | ✓ |
-| 通义千问 | `qwen3-vision` | 32k | ✓ | ✓ |
+| 模型 | 槽位 | 上下文 | 推理 | 工具 | 识图 | 实测备注 |
+|---|---|---|---|---|---|---|
+| `auto` | `main-auto` | 1M | ✓ | ✓ | ✓ | 多数 prompt 落 L2 `qwen-finetune-Dpo-router-1112`；少数（`ls看下` / `debug this stack trace` / 图片）落已下线的 L1 `deepseek-v4.1-flash-router`（500 `5104002`），插件自动换 `qwen-memory-compression-int8` 重发 |
+| `qwen-memory-compression-int8` | 同名 | 1M | ✗ | ✓ | ✓ | 最稳：纯文本回复、工具调用 3/3、识图可用、无 `reasoning_content` |
+| `observation-compress-model` | 同名 | 1M | ✓ | ✓ | ✓ | 带 `reasoning_content`、识图可用；工具调用偶发只回文本（不调工具） |
 
-三条要知道的：
+要知道的：
 
-- **`auto` 不保证给 DeepSeek** —— 服务端按难度路由，实测目前全落到 L2 的 Qwen 微调路由；要 DeepSeek 就选下面那条
-- **`DeepSeek V4.1 Flash 1017` / `DeepSeek V4 Flash` 只是显示名，不是上游 id** —— 发出去的 `model` 仍是槽位名 `deepseek-v4.1-flash-external` / `deepseek-v4-flash-volcengine`；路由里写哪个都能用。`DeepSeek V4.1 Flash 1214`（槽位 `deepseek-v4-flash-official`）与 `DeepSeek V4.1 Flash H20`（槽位 `deepseek-v4.1-flash-h20`，`deepseek-v4-pro-external` / `pro-official` 实测也落到它）是 2027-01-01 新增的可用槽位
-- **261017 旧名字条目已停用** —— `deepseek-v4-1-flash-261017`（及 `-antidowngrade` 等变体）不再归一续命：旧配置里会被清掉，请求它们直接本地 404；还挂着的客户端（如 Codex 里那条）重选一次 `DeepSeek V4.1 Flash 1017` 即可
+- **其余 38 个槽位已不可用** —— 要么 400 `4130001`（无效模型id：claude / gpt / glm / kimi / 旧显示名），要么 500 `5104002`（后端已下线：DeepSeek 全系、混元 Hy4 / hy4-flash、HY-Vision、qwen3-vision、hy3、deepseek-v3.2、grounder 等）
+- **旧模型名字仍可用** —— 旧槽位名 / 旧显示名 / 旧数字下标统一归一到 `auto`（`MODEL_ALIASES` 锁死旧 15 条顺序，旧路由不会错位）；`claude-*` / `gpt-5.4` / `kimi` 等 denylist 仍本地 404
+- **卡片上的旧条目会被清掉** —— 插件升级后模型列表只剩这 3 条；客户端（Codex / DSH / Pi）里还挂着旧名字的重新选一次模型即可
 
 > 全量目录以 `magpie plugin list` 为准；模型随平台上下架，这里只列当前实测在的。
 
@@ -89,7 +83,7 @@ magpie plugin list
 
 **微信登录用的是谁的 appid？** 官方客户端自带的公开值，已内置。要换设 `MARVIS_WX_APP_ID`。
 
-**改了提示词首行才不报 403？** 不需要了。上游 2027-01-01 起要求请求必须带官方 Marvis system 模板前缀（否则 4100406），且任何非空 `tools` 字段都会被拒；插件已自动补官方 system 前缀（你的 system 文本保留在后）、把工具定义与协议放进同一个稳定 system 前缀以便前缀缓存命中，并把工具调用改走文本桥接。旧的「首行替换」开关已移除。
+**为什么旧模型名（如 `DeepSeek V4.1 Flash 1017`、`hy4`）还能用？** 2027-01-02 实测它们对应的槽位后端已下线（500 `5104002`）或无效（400 `4130001`），名字统一归一到现存的 `auto`（内部再自动兜底到 `qwen-memory-compression-int8` / `observation-compress-model`）；实际模型已不是名字对应的那个，质量、上下文与配额上限未知。
 
 ## 参考源
 
